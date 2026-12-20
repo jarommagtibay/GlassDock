@@ -32,12 +32,13 @@ internal static class AboutPageBuilder
         card.SetResourceReference(Border.BackgroundProperty, "GlassSubtleFillBrush");
 
         var cardStack = new StackPanel();
-        var ver = new TextBlock { Text = "GlassDock · Version 1.0.0 · 2xOps", FontSize = 14.5, FontWeight = FontWeights.SemiBold };
+        string appVersion = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.1.0";
+        var ver = new TextBlock { Text = $"GlassDock · Version {appVersion} · 2xOps", FontSize = 14.5, FontWeight = FontWeights.SemiBold };
         ver.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
 
         var sub = new TextBlock
         {
-            Text = $"C# 12 · .NET 10 WPF · Config schema v{Models.DockConfig.CurrentSchemaVersion}\nConfig stored at {host.SettingsService.ConfigFilePath}\n\nNote: System tray icons from third-party apps are not hosted in GlassDock in this phase.",
+            Text = $"C# 12 · .NET 10 WPF · Config schema v{Models.DockConfig.CurrentSchemaVersion}\nConfig stored at {host.SettingsService.ConfigFilePath}\n\nNote: Optional best-effort System Tray flyout is available in Settings > Tray (off by default on Windows 11 XAML builds).",
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 4, 0, 10)
         };

@@ -1,4 +1,7 @@
-#define ProductVersion GetVersionNumbersString("..\artifacts\1.0.0\publish\GlassDock.exe")
+#ifndef AppVer
+  #define AppVer "1.1.0"
+#endif
+#define ProductVersion GetVersionNumbersString("..\artifacts\" + AppVer + "\publish\GlassDock.exe")
 [Setup]
 AppId=GlassDock.jarommagtibay
 AppName=GlassDock
@@ -13,7 +16,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19041
 WizardStyle=modern
 DisableProgramGroupPage=yes
-OutputDir=..\artifacts\1.0.0
+OutputDir=..\artifacts\{#AppVer}
 OutputBaseFilename=GlassDock-Setup
 SetupIconFile=GlassDock.ico
 UninstallDisplayIcon={app}\GlassDock.exe
@@ -28,7 +31,7 @@ Name: startup; Description: "Start GlassDock with Windows"
 Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Files]
-Source: "..\artifacts\1.0.0\publish\GlassDock.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\artifacts\{#AppVer}\publish\GlassDock.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\GlassDock"; Filename: "{app}\GlassDock.exe"

@@ -10,7 +10,7 @@
     <UseWPF>true</UseWPF>
     <ApplicationIcon>packaging/GlassDock.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Company>2xOps</Company>
     <Authors>2xOps</Authors>
     <AssemblyName>GlassDock</AssemblyName>
