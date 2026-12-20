@@ -6,27 +6,27 @@ using System.Windows.Shapes;
 using System.Windows.Threading;
 using GlassDock.Core;
 using GlassDock.Models;
+using GlassDock.Views.Controls;
 
 namespace GlassDock.Widgets.Pomodoro;
 
 /// <summary>
-/// Pomodoro Timer widget (25/5 default) with a live circular progress ring on the dock icon
-/// and a floating glass completion notification + chime when a session finishes.
-/// Timer runs ONLY while actively counting down (0% idle CPU when paused/stopped).
+/// Liquid-glass Pomodoro Timer widget (25/5 default):
+/// - 56px progress ring (accent on white 15% track) on the dock tile + large 152px ring in popup
+/// - Glass completion toast notification + chime when a phase ends
+/// - Timer runs ONLY while actively counting down (0% idle CPU when paused)
 /// </summary>
 public sealed class PomodoroWidget : IWidget
 {
-    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Color.FromArgb(0xD8, 0x2C, 0x1D, 0x22));
-    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Color.FromArgb(0x45, 0xFF, 0xFF, 0xFF));
-    private static readonly SolidColorBrush WorkRingBrush = FreezeBrush(Color.FromRgb(0xF4, 0x3F, 0x5E));
-    private static readonly SolidColorBrush BreakRingBrush = FreezeBrush(Color.FromRgb(0x10, 0xB9, 0x81));
-    private static readonly SolidColorBrush TrackRingBrush = FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
-    private static readonly SolidColorBrush ControlBgBrush = FreezeBrush(Color.FromArgb(0x28, 0x80, 0x80, 0x80));
+    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Color.FromArgb(0xCC, 0x22, 0x1A, 0x22));
+    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
+    private static readonly SolidColorBrush TrackRingBrush = FreezeBrush(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF)); // White 15%
+    private static readonly SolidColorBrush BreakBrush = FreezeBrush(Color.FromRgb(0x30, 0xD1, 0x58));
 
     private readonly DockConfig _config;
     private readonly DispatcherTimer _timer;
     private readonly Border _dockTile;
-    private readonly System.Windows.Shapes.Path _progressArcPath;
+    private readonly System.Windows.Shapes.Path _dockArcPath;
     private readonly TextBlock _dockTimerText;
 
     private bool _isBreakPhase;
@@ -35,9 +35,9 @@ public sealed class PomodoroWidget : IWidget
     private int _remainingSeconds;
     private bool _disposed;
 
-    // Popup controls
     private TextBlock? _popupPhaseText;
     private TextBlock? _popupCountdownText;
+    private System.Windows.Shapes.Path? _popupArcPath;
     private Button? _popupStartPauseBtn;
 
     public string Id => "pomodoro";
@@ -53,46 +53,47 @@ public sealed class PomodoroWidget : IWidget
         _totalSeconds = Math.Clamp(_config.Widgets.PomodoroWorkMinutes, 1, 120) * 60;
         _remainingSeconds = _totalSeconds;
 
+        // 56px internal coordinate space scaled cleanly by DockWindow's Viewbox
         var trackRing = new Ellipse
         {
-            Width = 38,
-            Height = 38,
+            Width = 44,
+            Height = 44,
             Stroke = TrackRingBrush,
-            StrokeThickness = 3.0,
+            StrokeThickness = 3.5,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
 
-        _progressArcPath = new System.Windows.Shapes.Path
+        _dockArcPath = new System.Windows.Shapes.Path
         {
-            Stroke = WorkRingBrush,
-            StrokeThickness = 3.0,
+            StrokeThickness = 3.5,
             StrokeStartLineCap = PenLineCap.Round,
             StrokeEndLineCap = PenLineCap.Round,
-            Width = 46,
-            Height = 46
+            Width = 56,
+            Height = 56
         };
+        _dockArcPath.SetResourceReference(Shape.StrokeProperty, "AccentBrush");
 
         _dockTimerText = new TextBlock
         {
             Text = "25m",
-            FontSize = 11.5,
-            FontWeight = FontWeights.Bold,
+            FontSize = 13,
+            FontWeight = FontWeights.SemiBold,
             Foreground = Brushes.White,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
 
-        var grid = new Grid();
+        var grid = new Grid { Width = 56, Height = 56 };
         grid.Children.Add(trackRing);
-        grid.Children.Add(_progressArcPath);
+        grid.Children.Add(_dockArcPath);
         grid.Children.Add(_dockTimerText);
 
         _dockTile = new Border
         {
-            Width = 48,
-            Height = 48,
-            CornerRadius = new CornerRadius(12),
+            Width = 56,
+            Height = 56,
+            CornerRadius = new CornerRadius(14),
             Background = TileBgBrush,
             BorderBrush = TileBorderBrush,
             BorderThickness = new Thickness(1),
@@ -112,48 +113,83 @@ public sealed class PomodoroWidget : IWidget
 
     public UIElement CreatePopup()
     {
-        var root = new StackPanel { Width = 260 };
+        var root = new StackPanel { Width = 288 }; // 320px popup
+
+        // Large 152px progress ring centered with Big Number countdown inside
+        var ringHost = new Grid
+        {
+            Width = 152,
+            Height = 152,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 4, 0, 16)
+        };
+
+        var bgRing = new Ellipse
+        {
+            Width = 140,
+            Height = 140,
+            Stroke = TrackRingBrush,
+            StrokeThickness = 6,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        _popupArcPath = new System.Windows.Shapes.Path
+        {
+            Width = 152,
+            Height = 152,
+            StrokeThickness = 6,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round
+        };
+
+        var centerStack = new StackPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+
+        _popupCountdownText = new TextBlock { HorizontalAlignment = HorizontalAlignment.Center };
+        _popupCountdownText.SetResourceReference(FrameworkElement.StyleProperty, "GlassBigNumberTextStyle");
 
         _popupPhaseText = new TextBlock
         {
-            FontSize = 12,
+            FontSize = 11,
             FontWeight = FontWeights.SemiBold,
             HorizontalAlignment = HorizontalAlignment.Center,
-            Foreground = _isBreakPhase ? BreakRingBrush : WorkRingBrush
+            Margin = new Thickness(0, 2, 0, 0)
         };
 
-        _popupCountdownText = new TextBlock
-        {
-            FontSize = 40,
-            FontWeight = FontWeights.SemiBold,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 4, 0, 14)
-        };
-        _popupCountdownText.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
+        centerStack.Children.Add(_popupCountdownText);
+        centerStack.Children.Add(_popupPhaseText);
 
+        ringHost.Children.Add(bgRing);
+        ringHost.Children.Add(_popupArcPath);
+        ringHost.Children.Add(centerStack);
+        root.Children.Add(ringHost);
+
+        // Glass primary/secondary control buttons
         var btnRow = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Center
         };
 
-        _popupStartPauseBtn = CreateButton(_isRunning ? "Pause" : "Start", _isBreakPhase ? BreakRingBrush : WorkRingBrush, Brushes.White);
-        _popupStartPauseBtn.MinWidth = 82;
+        _popupStartPauseBtn = new Button { Content = _isRunning ? "Pause" : "Start", MinWidth = 92 };
+        _popupStartPauseBtn.SetResourceReference(FrameworkElement.StyleProperty, "GlassPrimaryButtonStyle");
         _popupStartPauseBtn.Click += (_, _) => ToggleStartPause();
 
-        var resetBtn = CreateButton("Reset", ControlBgBrush, null);
-        resetBtn.Margin = new Thickness(8, 0, 8, 0);
+        var resetBtn = new Button { Content = "Reset", Margin = new Thickness(8, 0, 8, 0) };
+        resetBtn.SetResourceReference(FrameworkElement.StyleProperty, "GlassSecondaryButtonStyle");
         resetBtn.Click += (_, _) => ResetPhase();
 
-        var skipBtn = CreateButton("Skip", ControlBgBrush, null);
+        var skipBtn = new Button { Content = "Skip" };
+        skipBtn.SetResourceReference(FrameworkElement.StyleProperty, "GlassSecondaryButtonStyle");
         skipBtn.Click += (_, _) => SwitchPhase(notify: false);
 
         btnRow.Children.Add(_popupStartPauseBtn);
         btnRow.Children.Add(resetBtn);
         btnRow.Children.Add(skipBtn);
-
-        root.Children.Add(_popupPhaseText);
-        root.Children.Add(_popupCountdownText);
         root.Children.Add(btnRow);
 
         UpdatePopupUi();
@@ -164,21 +200,14 @@ public sealed class PomodoroWidget : IWidget
     {
         _popupPhaseText = null;
         _popupCountdownText = null;
+        _popupArcPath = null;
         _popupStartPauseBtn = null;
     }
 
     private void ToggleStartPause()
     {
         _isRunning = !_isRunning;
-        if (_isRunning)
-        {
-            _timer.Start();
-        }
-        else
-        {
-            _timer.Stop();
-        }
-
+        if (_isRunning) _timer.Start(); else _timer.Stop();
         UpdateVisuals();
     }
 
@@ -198,7 +227,7 @@ public sealed class PomodoroWidget : IWidget
         _isRunning = false;
         _timer.Stop();
 
-        string completedPhase = _isBreakPhase ? "Break finished — time to focus!" : "Focus session complete — take a break!";
+        string completedMsg = _isBreakPhase ? "Break finished — time to focus!" : "Focus session complete — take a break!";
         _isBreakPhase = !_isBreakPhase;
         _totalSeconds = (_isBreakPhase
             ? Math.Clamp(_config.Widgets.PomodoroBreakMinutes, 1, 60)
@@ -206,24 +235,18 @@ public sealed class PomodoroWidget : IWidget
         _remainingSeconds = _totalSeconds;
 
         UpdateVisuals();
-
-        if (notify)
-        {
-            ShowCompletionNotification(completedPhase);
-        }
+        if (notify) ShowCompletionNotification(completedMsg);
     }
 
     private void OnTick(object? sender, EventArgs e)
     {
         if (_disposed || !_isRunning) return;
-
         _remainingSeconds--;
         if (_remainingSeconds <= 0)
         {
             SwitchPhase(notify: true);
             return;
         }
-
         UpdateVisuals();
     }
 
@@ -233,8 +256,10 @@ public sealed class PomodoroWidget : IWidget
             ? Math.Clamp(1.0 - ((double)_remainingSeconds / _totalSeconds), 0.0, 1.0)
             : 0.0;
 
-        _progressArcPath.Stroke = _isBreakPhase ? BreakRingBrush : WorkRingBrush;
-        _progressArcPath.Data = BuildArcGeometry(23, 23, 19, progress);
+        if (_isBreakPhase) _dockArcPath.Stroke = BreakBrush;
+        else _dockArcPath.SetResourceReference(Shape.StrokeProperty, "AccentBrush");
+
+        _dockArcPath.Data = BuildArcGeometry(28, 28, 22, progress);
 
         int mins = _remainingSeconds / 60;
         int secs = _remainingSeconds % 60;
@@ -249,21 +274,35 @@ public sealed class PomodoroWidget : IWidget
 
     private void UpdatePopupUi()
     {
-        if (_popupPhaseText is null || _popupCountdownText is null || _popupStartPauseBtn is null) return;
+        if (_popupPhaseText is null || _popupCountdownText is null || _popupStartPauseBtn is null || _popupArcPath is null) return;
+
+        double progress = _totalSeconds > 0
+            ? Math.Clamp(1.0 - ((double)_remainingSeconds / _totalSeconds), 0.0, 1.0)
+            : 0.0;
+
+        if (_isBreakPhase)
+        {
+            _popupArcPath.Stroke = BreakBrush;
+            _popupPhaseText.Foreground = BreakBrush;
+        }
+        else
+        {
+            _popupArcPath.SetResourceReference(Shape.StrokeProperty, "AccentBrush");
+            _popupPhaseText.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+        }
+
+        _popupArcPath.Data = BuildArcGeometry(76, 76, 70, progress);
 
         int mins = _remainingSeconds / 60;
         int secs = _remainingSeconds % 60;
-        _popupPhaseText.Text = _isBreakPhase ? "BREAK TIME" : "FOCUS SESSION";
-        _popupPhaseText.Foreground = _isBreakPhase ? BreakRingBrush : WorkRingBrush;
+        _popupPhaseText.Text = _isBreakPhase ? "BREAK" : "FOCUS";
         _popupCountdownText.Text = $"{mins:D2}:{secs:D2}";
         _popupStartPauseBtn.Content = _isRunning ? "Pause" : "Start";
-        _popupStartPauseBtn.Background = _isBreakPhase ? BreakRingBrush : WorkRingBrush;
     }
 
     private static Geometry BuildArcGeometry(double cx, double cy, double radius, double fraction)
     {
         if (fraction <= 0.001) return Geometry.Empty;
-
         if (fraction >= 0.999)
         {
             var full = new EllipseGeometry(new Point(cx, cy), radius, radius);
@@ -288,6 +327,9 @@ public sealed class PomodoroWidget : IWidget
         {
             SystemSounds.Asterisk.Play();
 
+            var label = new TextBlock { Text = message, FontSize = 13, FontWeight = FontWeights.SemiBold };
+            label.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+
             var toast = new Window
             {
                 WindowStyle = WindowStyle.None,
@@ -297,20 +339,17 @@ public sealed class PomodoroWidget : IWidget
                 Topmost = true,
                 ShowActivated = false,
                 SizeToContent = SizeToContent.WidthAndHeight,
-                Content = new Border
+                Content = new Grid
                 {
-                    CornerRadius = new CornerRadius(14),
-                    BorderThickness = new Thickness(1),
-                    Padding = new Thickness(16, 10, 16, 10),
-                    Margin = new Thickness(12),
-                    Background = FreezeBrush(Color.FromArgb(0xEC, 0x1E, 0x20, 0x28)),
-                    BorderBrush = FreezeBrush(Color.FromArgb(0x45, 0xFF, 0xFF, 0xFF)),
-                    Child = new TextBlock
+                    Margin = new Thickness(24),
+                    Children =
                     {
-                        Text = $"🍅  {message}",
-                        FontSize = 13,
-                        FontWeight = FontWeights.SemiBold,
-                        Foreground = Brushes.White
+                        new GlassPanel
+                        {
+                            CornerRadius = new CornerRadius(16),
+                            Padding = new Thickness(16, 12, 16, 12),
+                            Content = label
+                        }
                     }
                 }
             };
@@ -318,8 +357,8 @@ public sealed class PomodoroWidget : IWidget
             toast.Loaded += (_, _) =>
             {
                 var work = SystemParameters.WorkArea;
-                toast.Left = work.Right - toast.ActualWidth - 16;
-                toast.Top = work.Bottom - toast.ActualHeight - 100;
+                toast.Left = work.Right - toast.ActualWidth - 8;
+                toast.Top = work.Bottom - toast.ActualHeight - 88;
             };
 
             toast.MouseLeftButtonUp += (_, _) => toast.Close();
@@ -337,29 +376,6 @@ public sealed class PomodoroWidget : IWidget
         {
             Logger.Warn($"Failed showing Pomodoro toast notification: {ex.Message}");
         }
-    }
-
-    private static Button CreateButton(string text, Brush bg, Brush? fg)
-    {
-        var btn = new Button
-        {
-            Content = text,
-            Padding = new Thickness(14, 7, 14, 7),
-            FontSize = 12.5,
-            FontWeight = FontWeights.Medium,
-            Background = bg,
-            BorderThickness = new Thickness(0),
-            Cursor = System.Windows.Input.Cursors.Hand
-        };
-        if (fg is not null)
-        {
-            btn.Foreground = fg;
-        }
-        else
-        {
-            btn.SetResourceReference(Button.ForegroundProperty, "TooltipForegroundBrush");
-        }
-        return btn;
     }
 
     private static SolidColorBrush FreezeBrush(Color c)

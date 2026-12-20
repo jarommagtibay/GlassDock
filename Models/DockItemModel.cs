@@ -17,7 +17,24 @@ public sealed class DockItemModel : INotifyPropertyChanged
     private ImageSource? _icon;
     private bool _isRunning;
     private bool _isPinned;
+    private int _badgeCount;
     private string _name = string.Empty;
+
+    public int BadgeCount
+    {
+        get => _badgeCount;
+        set
+        {
+            if (_badgeCount != value)
+            {
+                _badgeCount = Math.Max(0, value);
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(HasBadge));
+            }
+        }
+    }
+
+    public bool HasBadge => _badgeCount > 0;
 
     public string Id { get; init; } = string.Empty;
     public DockItemKind Kind { get; set; } = DockItemKind.PinnedApp;

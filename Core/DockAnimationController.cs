@@ -6,18 +6,18 @@ namespace GlassDock.Core;
 
 /// <summary>
 /// Pure GPU RenderTransform animation engine for macOS-style hover magnification
-/// (neighbor falloff + horizontal spread + spring physics, ~180-220ms settle)
-/// and launch bounce animations.
-/// Subscribes to CompositionTarget.Rendering ONLY while animations are active
-/// and unsubscribes completely when settled so idle CPU stays at 0%.
+/// (2.5-icon cosine falloff, critically damped spring: 180ms in / 220ms out,
+/// zero layout re-measure per frame) and 3-hop 600ms launch bounce (24px peak).
+/// Respects Windows "Animation effects" (instant transitions when disabled)
+/// and completely unsubscribes from CompositionTarget.Rendering when idle (0% CPU).
 /// </summary>
 public sealed class DockAnimationController : IDisposable
 {
-    private const double InfluenceSlots = 2.4;
-    private const double SpringStiffness = 380.0; // Settles in ~180-220ms with crisp spring feel
-    private const double SpringDamping = 26.0;    // Slight playful overshoot (< 4%), no wobble
-    private const double BounceDurationSeconds = 0.62;
-    private const double BounceHeightDip = 18.0;
+    private const double InfluenceSlots = 2.5;
+    private const double SpringInOmega = 25.0;   // Critically damped ~180ms settle
+    private const double SpringOutOmega = 20.5;  // Critically damped ~220ms settle
+    private const double BounceDurationSeconds = 0.60;
+    private const double BouncePeakDip = 24.0;
 
     private readonly List<AnimatedSlot> _slots = [];
     private readonly Stopwatch _clock = new();
@@ -37,17 +37,17 @@ public sealed class DockAnimationController : IDisposable
         public required ScaleTransform ScaleTransform { get; init; }
         public required TranslateTransform TranslateTransform { get; init; }
 
-        public double RestCenterX { get; set; }
-        public double CurrentScale { get; set; } = 1.0;
-        public double TargetScale { get; set; } = 1.0;
-        public double ScaleVelocity { get; set; }
+        public double RestCenterX;
+        public double CurrentScale = 1.0;
+        public double TargetScale = 1.0;
+        public double ScaleVelocity;
 
-        public double CurrentOffsetX { get; set; }
-        public double TargetOffsetX { get; set; }
-        public double OffsetXVelocity { get; set; }
+        public double CurrentOffsetX;
+        public double TargetOffsetX;
+        public double OffsetXVelocity;
 
-        public double BounceStartSeconds { get; set; } = -1.0;
-        public bool IsBouncing { get; set; }
+        public double BounceStartSeconds = -1.0;
+        public bool IsBouncing;
     }
 
     public void Configure(double baseIconSize, double maxMagnificationScale)
@@ -64,9 +64,7 @@ public sealed class DockAnimationController : IDisposable
     {
         if (_disposed) return;
 
-        // Replace existing slot if re-registered
         _slots.RemoveAll(s => ReferenceEquals(s.Key, key) || ReferenceEquals(s.SlotElement, slotElement));
-
         _slots.Add(new AnimatedSlot
         {
             Key = key,
@@ -76,10 +74,7 @@ public sealed class DockAnimationController : IDisposable
         });
     }
 
-    public void UnregisterSlot(object key)
-    {
-        _slots.RemoveAll(s => ReferenceEquals(s.Key, key));
-    }
+    public void UnregisterSlot(object key) => _slots.RemoveAll(s => ReferenceEquals(s.Key, key));
 
     public void ClearSlots()
     {
@@ -87,10 +82,6 @@ public sealed class DockAnimationController : IDisposable
         StopLoop();
     }
 
-    /// <summary>
-    /// Recomputes each slot's resting center X relative to the dock content host.
-    /// Call only when layout/items change — never during hover frames.
-    /// </summary>
     public void RefreshSlotCenters(UIElement hostVisual)
     {
         foreach (var slot in _slots)
@@ -105,7 +96,7 @@ public sealed class DockAnimationController : IDisposable
             }
             catch
             {
-                // Element not yet connected to visual tree.
+                // Visual not yet attached.
             }
         }
     }
@@ -122,6 +113,13 @@ public sealed class DockAnimationController : IDisposable
         _isHovering = true;
         _pointerXInHost = pointerXInHost;
         ComputeHoverTargets();
+
+        if (!GlassWindowHelper.AreAnimationsEnabled())
+        {
+            SnapAllToTargets();
+            return;
+        }
+
         EnsureLoopRunning();
     }
 
@@ -136,15 +134,22 @@ public sealed class DockAnimationController : IDisposable
             slot.TargetOffsetX = 0.0;
         }
 
+        if (!GlassWindowHelper.AreAnimationsEnabled())
+        {
+            SnapAllToTargets();
+            return;
+        }
+
         EnsureLoopRunning();
     }
 
     /// <summary>
-    /// Plays a macOS-style two-hop launch bounce on the specified item's icon.
+    /// Plays a 3-hop decreasing launch bounce (total 600ms, 24px peak) on the target icon.
+    /// Skipped gracefully if Windows "Animation effects" is turned off.
     /// </summary>
     public void TriggerBounce(object key)
     {
-        if (_disposed) return;
+        if (_disposed || !GlassWindowHelper.AreAnimationsEnabled()) return;
 
         var slot = _slots.FirstOrDefault(s => ReferenceEquals(s.Key, key));
         if (slot is null) return;
@@ -172,12 +177,10 @@ public sealed class DockAnimationController : IDisposable
             return;
         }
 
-        // Order slots left-to-right by resting center for clean neighbor spacing
         var ordered = _slots.OrderBy(s => s.RestCenterX).ToList();
-        double slotPitch = _baseIconSize + 14.0;
+        double slotPitch = _baseIconSize + 6.0;
         double influenceRadius = slotPitch * InfluenceSlots;
 
-        // 1. Raised-cosine bell curve scale for hovered icon + neighbors
         foreach (var slot in ordered)
         {
             double dist = Math.Abs(slot.RestCenterX - _pointerXInHost);
@@ -193,13 +196,11 @@ public sealed class DockAnimationController : IDisposable
             }
         }
 
-        // 2. Proportional outward horizontal spread (pure TranslateTransform.X, zero layout change)
-        // Compute cumulative extra half-widths so magnified icons don't collide,
-        // centered around the pointer so the rest of the dock stays anchored.
+        // Smooth outward neighbor spacing via pure TranslateTransform.X (zero layout pass)
         int n = ordered.Count;
         double[] rawOffsets = new double[n];
         double running = 0.0;
-        const double spreadFactor = 0.42;
+        const double spreadFactor = 0.44;
 
         for (int i = 0; i < n; i++)
         {
@@ -208,14 +209,29 @@ public sealed class DockAnimationController : IDisposable
             running += extra;
         }
 
-        // Center shift so left icons nudge slightly left and right icons nudge slightly right
-        double totalExtra = running;
-        double halfShift = totalExtra * 0.5;
-
+        double halfShift = running * 0.5;
         for (int i = 0; i < n; i++)
         {
-            // Softly clamp edge displacement so end icons stay gracefully within the glass pill
-            ordered[i].TargetOffsetX = Math.Clamp(rawOffsets[i] - halfShift, -16.0, 16.0);
+            ordered[i].TargetOffsetX = Math.Clamp(rawOffsets[i] - halfShift, -18.0, 18.0);
+        }
+    }
+
+    private void SnapAllToTargets()
+    {
+        StopLoop();
+        foreach (var slot in _slots)
+        {
+            slot.CurrentScale = slot.TargetScale;
+            slot.ScaleVelocity = 0;
+            slot.CurrentOffsetX = slot.TargetOffsetX;
+            slot.OffsetXVelocity = 0;
+            slot.IsBouncing = false;
+
+            double liftY = -Math.Max(0.0, slot.CurrentScale - 1.0) * 6.0;
+            slot.ScaleTransform.ScaleX = slot.CurrentScale;
+            slot.ScaleTransform.ScaleY = slot.CurrentScale;
+            slot.TranslateTransform.X = slot.CurrentOffsetX;
+            slot.TranslateTransform.Y = liftY;
         }
     }
 
@@ -223,11 +239,7 @@ public sealed class DockAnimationController : IDisposable
     {
         if (_isRunning || _disposed) return;
 
-        if (!_clock.IsRunning)
-        {
-            _clock.Start();
-        }
-
+        if (!_clock.IsRunning) _clock.Start();
         _lastTimestampSeconds = _clock.Elapsed.TotalSeconds;
         _isRunning = true;
         CompositionTarget.Rendering += OnRendering;
@@ -236,7 +248,6 @@ public sealed class DockAnimationController : IDisposable
     private void StopLoop()
     {
         if (!_isRunning) return;
-
         _isRunning = false;
         CompositionTarget.Rendering -= OnRendering;
         _clock.Reset();
@@ -254,25 +265,23 @@ public sealed class DockAnimationController : IDisposable
         double dt = Math.Clamp(now - _lastTimestampSeconds, 0.001, 0.033);
         _lastTimestampSeconds = now;
 
+        // Critically damped spring: 180ms in (hovering), 220ms out (leaving)
+        double omega = _isHovering ? SpringInOmega : SpringOutOmega;
+        double exp = Math.Exp(-omega * dt);
+
         bool anyActive = false;
 
         foreach (var slot in _slots)
         {
-            // Spring integration for scale
-            double scaleForce = (slot.TargetScale - slot.CurrentScale) * SpringStiffness;
-            slot.ScaleVelocity = (slot.ScaleVelocity + (scaleForce * dt)) * Math.Exp(-SpringDamping * dt);
-            slot.CurrentScale += slot.ScaleVelocity * dt;
-            if (slot.CurrentScale < 0.95) slot.CurrentScale = 0.95;
+            // Analytical critically damped spring step (zero overshoot, zero neighbor jitter)
+            StepCriticallyDamped(slot.TargetScale, ref slot.CurrentScale, ref slot.ScaleVelocity, omega, dt, exp);
+            if (slot.CurrentScale < 0.98) slot.CurrentScale = 0.98;
 
-            // Spring integration for horizontal spread
-            double offsetForce = (slot.TargetOffsetX - slot.CurrentOffsetX) * SpringStiffness;
-            slot.OffsetXVelocity = (slot.OffsetXVelocity + (offsetForce * dt)) * Math.Exp(-SpringDamping * dt);
-            slot.CurrentOffsetX += slot.OffsetXVelocity * dt;
+            StepCriticallyDamped(slot.TargetOffsetX, ref slot.CurrentOffsetX, ref slot.OffsetXVelocity, omega, dt, exp);
 
-            // Hover lift (gentle float above dock rim proportional to magnification)
-            double liftY = -Math.Max(0.0, slot.CurrentScale - 1.0) * 6.5;
+            double liftY = -Math.Max(0.0, slot.CurrentScale - 1.0) * 6.0;
 
-            // Launch bounce (two crisp decaying parabolic hops)
+            // 3 decreasing parabolic hops over 600ms (24px -> 13px -> 6px)
             double bounceY = 0.0;
             if (slot.IsBouncing)
             {
@@ -284,32 +293,31 @@ public sealed class DockAnimationController : IDisposable
                 else
                 {
                     double p = elapsed / BounceDurationSeconds;
-                    if (p < 0.62)
+                    if (p < 0.48)
                     {
-                        // First primary hop
-                        double hop = p / 0.62;
-                        bounceY = -Math.Sin(hop * Math.PI) * BounceHeightDip;
+                        bounceY = -Math.Sin((p / 0.48) * Math.PI) * BouncePeakDip;
+                    }
+                    else if (p < 0.78)
+                    {
+                        bounceY = -Math.Sin(((p - 0.48) / 0.30) * Math.PI) * (BouncePeakDip * 0.54);
                     }
                     else
                     {
-                        // Second smaller settle hop
-                        double hop = (p - 0.62) / 0.38;
-                        bounceY = -Math.Sin(hop * Math.PI) * (BounceHeightDip * 0.38);
+                        bounceY = -Math.Sin(((p - 0.78) / 0.22) * Math.PI) * (BouncePeakDip * 0.25);
                     }
                     anyActive = true;
                 }
             }
 
-            // Apply pure GPU transforms
             slot.ScaleTransform.ScaleX = slot.CurrentScale;
             slot.ScaleTransform.ScaleY = slot.CurrentScale;
             slot.TranslateTransform.X = slot.CurrentOffsetX;
             slot.TranslateTransform.Y = liftY + bounceY;
 
-            bool scaleMoving = Math.Abs(slot.TargetScale - slot.CurrentScale) > 0.0012
-                            || Math.Abs(slot.ScaleVelocity) > 0.008;
-            bool offsetMoving = Math.Abs(slot.TargetOffsetX - slot.CurrentOffsetX) > 0.08
-                             || Math.Abs(slot.OffsetXVelocity) > 0.4;
+            bool scaleMoving = Math.Abs(slot.TargetScale - slot.CurrentScale) > 0.001
+                            || Math.Abs(slot.ScaleVelocity) > 0.006;
+            bool offsetMoving = Math.Abs(slot.TargetOffsetX - slot.CurrentOffsetX) > 0.06
+                             || Math.Abs(slot.OffsetXVelocity) > 0.3;
 
             if (scaleMoving || offsetMoving)
             {
@@ -317,10 +325,9 @@ public sealed class DockAnimationController : IDisposable
             }
             else if (!_isHovering && !slot.IsBouncing)
             {
-                // Snap cleanly to identity
-                slot.CurrentScale = slot.TargetScale;
+                slot.CurrentScale = 1.0;
                 slot.ScaleVelocity = 0.0;
-                slot.CurrentOffsetX = slot.TargetOffsetX;
+                slot.CurrentOffsetX = 0.0;
                 slot.OffsetXVelocity = 0.0;
                 slot.ScaleTransform.ScaleX = 1.0;
                 slot.ScaleTransform.ScaleY = 1.0;
@@ -329,11 +336,24 @@ public sealed class DockAnimationController : IDisposable
             }
         }
 
-        // Completely stop the render loop once idle (even if mouse rests stationary over dock after settling!)
         if (!anyActive)
         {
             StopLoop();
         }
+    }
+
+    private static void StepCriticallyDamped(
+        double target,
+        ref double current,
+        ref double velocity,
+        double omega,
+        double dt,
+        double exp)
+    {
+        double delta = current - target;
+        double temp = (velocity + (omega * delta)) * dt;
+        velocity = (velocity - (omega * temp)) * exp;
+        current = target + ((delta + temp) * exp);
     }
 
     public void Dispose()

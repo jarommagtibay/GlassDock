@@ -11,6 +11,14 @@ public enum ThemeMode
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
+public enum GlassQuality
+{
+    High,
+    Medium,
+    Low
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
 public enum DockPosition
 {
     Bottom,
@@ -43,10 +51,15 @@ public sealed class WidgetSettingsConfig
 public sealed class AppearanceConfig
 {
     public ThemeMode Theme { get; set; } = ThemeMode.System;
+    public GlassQuality GlassQuality { get; set; } = GlassQuality.High;
     public double IconSize { get; set; } = 48.0;
     public double MagnificationScale { get; set; } = 1.6;
-    public double CornerRadius { get; set; } = 22.0;
+    public double CornerRadius { get; set; } = 24.0;
     public double ScreenEdgeMargin { get; set; } = 12.0;
+    public double BlurStrength { get; set; } = 1.0;
+    public double TintStrength { get; set; } = 1.0;
+    public bool UniformIconPlates { get; set; } = true;
+    public string CustomAccentHex { get; set; } = string.Empty;
     public bool ReducedTransparency { get; set; } = false;
 }
 

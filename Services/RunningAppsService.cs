@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
@@ -57,6 +58,7 @@ public sealed class RunningAppsService : IDisposable
     private readonly List<IntPtr> _hooks = [];
     // Keep delegate alive for the lifetime of hooks to prevent GC collection crashes!
     private readonly NativeMethods.WinEventDelegate _winEventCallback;
+    private int _debounceScheduled;
     private bool _disposed;
 
     public IReadOnlyList<RunningAppGroup> CurrentApps { get; private set; } = [];
@@ -70,7 +72,7 @@ public sealed class RunningAppsService : IDisposable
 
         _debounceTimer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
         {
-            Interval = TimeSpan.FromMilliseconds(180)
+            Interval = TimeSpan.FromMilliseconds(350)
         };
         _debounceTimer.Tick += OnDebounceTick;
     }
@@ -120,12 +122,17 @@ public sealed class RunningAppsService : IDisposable
         uint dwEventThread,
         uint dwmsEventTime)
     {
-        if (_disposed || hwnd == IntPtr.Zero || idObject != NativeMethods.OBJID_WINDOW)
+        if (_disposed || hwnd == IntPtr.Zero || idObject != NativeMethods.OBJID_WINDOW || idChild != 0)
         {
             return;
         }
 
-        // Restart lightweight single-shot debounce timer on UI dispatcher
+        // Coalesce bursts from background browsers/Electron apps before touching the UI Dispatcher
+        if (Interlocked.Exchange(ref _debounceScheduled, 1) != 0)
+        {
+            return;
+        }
+
         if (_dispatcher.CheckAccess())
         {
             ScheduleDebouncedRefresh();
@@ -146,6 +153,7 @@ public sealed class RunningAppsService : IDisposable
     private void OnDebounceTick(object? sender, EventArgs e)
     {
         _debounceTimer.Stop();
+        Interlocked.Exchange(ref _debounceScheduled, 0);
         RefreshNow();
     }
 
@@ -350,25 +358,36 @@ public sealed class RunningAppsService : IDisposable
         return sb.ToString();
     }
 
+    private static readonly ConcurrentDictionary<string, string> FriendlyNameCache = new(StringComparer.OrdinalIgnoreCase);
+
     private static string DeriveFriendlyAppName(string exePath, string procName, string windowTitle)
     {
-        if (!string.IsNullOrWhiteSpace(exePath) && File.Exists(exePath))
+        if (!string.IsNullOrWhiteSpace(exePath))
         {
-            try
+            if (FriendlyNameCache.TryGetValue(exePath, out string? cached))
             {
-                var ver = FileVersionInfo.GetVersionInfo(exePath);
-                if (!string.IsNullOrWhiteSpace(ver.FileDescription))
-                {
-                    return ver.FileDescription.Trim();
-                }
-                if (!string.IsNullOrWhiteSpace(ver.ProductName))
-                {
-                    return ver.ProductName.Trim();
-                }
+                return cached;
             }
-            catch
+
+            if (File.Exists(exePath))
             {
-                // Fall back to process name / title
+                try
+                {
+                    var ver = FileVersionInfo.GetVersionInfo(exePath);
+                    string? found = !string.IsNullOrWhiteSpace(ver.FileDescription)
+                        ? ver.FileDescription.Trim()
+                        : (!string.IsNullOrWhiteSpace(ver.ProductName) ? ver.ProductName.Trim() : null);
+
+                    if (!string.IsNullOrWhiteSpace(found))
+                    {
+                        FriendlyNameCache[exePath] = found;
+                        return found;
+                    }
+                }
+                catch
+                {
+                    // Fall back to process name / title
+                }
             }
         }
 

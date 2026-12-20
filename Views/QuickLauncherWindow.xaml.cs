@@ -89,7 +89,7 @@ public partial class QuickLauncherWindow : Window
 
         SearchBox.Text = string.Empty;
         _results.Clear();
-        ResultsList.Visibility = Visibility.Collapsed;
+        ResultsGlassPanel.Visibility = Visibility.Collapsed;
 
         Show();
         Activate();
@@ -198,7 +198,7 @@ public partial class QuickLauncherWindow : Window
         if (string.IsNullOrEmpty(query))
         {
             _results.Clear();
-            ResultsList.Visibility = Visibility.Collapsed;
+            ResultsGlassPanel.Visibility = Visibility.Collapsed;
             return;
         }
 
@@ -261,7 +261,7 @@ public partial class QuickLauncherWindow : Window
                 _results.Clear();
                 foreach (var m in matches) _results.Add(m);
 
-                ResultsList.Visibility = _results.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                ResultsGlassPanel.Visibility = _results.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
                 if (_results.Count > 0) ResultsList.SelectedIndex = 0;
             });
         }

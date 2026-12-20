@@ -7,16 +7,17 @@ using GlassDock.Core;
 namespace GlassDock.Widgets.Clipboard;
 
 /// <summary>
-/// Event-driven Clipboard History widget using Win32 AddClipboardFormatListener (0% idle CPU).
-/// Keeps the last 15 text entries, supports click-to-copy-back, and includes a Clear button.
+/// Liquid-glass Clipboard History widget (320px popup):
+/// - Event-driven Win32 AddClipboardFormatListener (0% idle CPU)
+/// - 44px tall, 12px radius rounded glass rows with spacing (no divider lines)
+/// - Last 15 text entries, click to copy back, Clear action
 /// </summary>
 public sealed class ClipboardWidget : IWidget
 {
     private const int MaxEntries = 15;
 
-    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Color.FromArgb(0xD8, 0x2B, 0x2F, 0x42));
-    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Color.FromArgb(0x45, 0xFF, 0xFF, 0xFF));
-    private static readonly SolidColorBrush CardBgBrush = FreezeBrush(Color.FromArgb(0x22, 0x80, 0x80, 0x80));
+    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Color.FromArgb(0xCC, 0x22, 0x28, 0x3A));
+    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
 
     private sealed record ClipboardEntry(string Text, DateTime CopiedAt);
 
@@ -41,8 +42,10 @@ public sealed class ClipboardWidget : IWidget
     {
         var glyph = new TextBlock
         {
-            Text = "📋",
-            FontSize = 21,
+            Text = "\uE77F", // Segoe Fluent Paste
+            FontFamily = (FontFamily)Application.Current.Resources["GlassIconFontFamily"],
+            FontSize = 20,
+            Foreground = Brushes.White,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
@@ -88,7 +91,7 @@ public sealed class ClipboardWidget : IWidget
                 Width = 0,
                 Height = 0,
                 WindowStyle = 0,
-                ParentWindow = new IntPtr(-3) // HWND_MESSAGE (message-only window)
+                ParentWindow = new IntPtr(-3)
             };
 
             _listenerSource = new HwndSource(parameters);
@@ -110,10 +113,8 @@ public sealed class ClipboardWidget : IWidget
                 _ignoreNextClipboardEvent = false;
                 return IntPtr.Zero;
             }
-
             CaptureCurrentClipboardSafe();
         }
-
         return IntPtr.Zero;
     }
 
@@ -125,51 +126,32 @@ public sealed class ClipboardWidget : IWidget
             string text = System.Windows.Clipboard.GetText();
             if (string.IsNullOrWhiteSpace(text)) return;
 
-            // Deduplicate and keep newest at top
             _history.RemoveAll(e => e.Text == text);
             _history.Insert(0, new ClipboardEntry(text, DateTime.Now));
-
-            if (_history.Count > MaxEntries)
-            {
-                _history.RemoveRange(MaxEntries, _history.Count - MaxEntries);
-            }
+            if (_history.Count > MaxEntries) _history.RemoveRange(MaxEntries, _history.Count - MaxEntries);
 
             UpdateBadge();
             RenderHistoryList();
         }
         catch
         {
-            // Clipboard can be briefly locked by another app; safely ignore.
+            // Clipboard briefly locked.
         }
     }
 
     public UIElement CreatePopup()
     {
-        var root = new StackPanel { Width = 314 };
+        var root = new StackPanel { Width = 288 }; // 320px popup
 
-        var topRow = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+        var topRow = new Grid { Margin = new Thickness(0, 0, 0, 10) };
         topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        _popupStatusText = new TextBlock
-        {
-            Text = "Click any item to copy back",
-            FontSize = 11.5,
-            Opacity = 0.65,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        _popupStatusText.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
+        _popupStatusText = new TextBlock { Text = "Click any row to copy back", VerticalAlignment = VerticalAlignment.Center };
+        _popupStatusText.SetResourceReference(FrameworkElement.StyleProperty, "GlassCaptionTextStyle");
 
-        var clearBtn = new Button
-        {
-            Content = "Clear",
-            Padding = new Thickness(10, 4, 10, 4),
-            FontSize = 11.5,
-            Background = CardBgBrush,
-            BorderThickness = new Thickness(0),
-            Cursor = System.Windows.Input.Cursors.Hand
-        };
-        clearBtn.SetResourceReference(Button.ForegroundProperty, "TooltipForegroundBrush");
+        var clearBtn = new Button { Content = "Clear", Padding = new Thickness(12, 4, 12, 4), FontSize = 11.5 };
+        clearBtn.SetResourceReference(FrameworkElement.StyleProperty, "GlassSecondaryButtonStyle");
         clearBtn.Click += (_, _) =>
         {
             _history.Clear();
@@ -212,12 +194,10 @@ public sealed class ClipboardWidget : IWidget
             var empty = new TextBlock
             {
                 Text = "No clipboard items yet. Copy any text to capture it here.",
-                FontSize = 12,
-                Opacity = 0.6,
                 TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(4, 10, 4, 10)
+                Margin = new Thickness(4, 12, 4, 12)
             };
-            empty.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
+            empty.SetResourceReference(FrameworkElement.StyleProperty, "GlassCaptionTextStyle");
             _popupListPanel.Children.Add(empty);
             return;
         }
@@ -225,40 +205,29 @@ public sealed class ClipboardWidget : IWidget
         foreach (var entry in _history)
         {
             string preview = entry.Text.Replace("\r", " ").Replace("\n", " ").Trim();
-            if (preview.Length > 90) preview = preview[..90] + "…";
+            if (preview.Length > 76) preview = preview[..76] + "…";
 
-            var itemStack = new StackPanel();
+            var itemStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             var textBlock = new TextBlock
             {
                 Text = preview,
-                FontSize = 12,
-                TextWrapping = TextWrapping.Wrap,
-                MaxHeight = 36
+                FontSize = 12.5,
+                TextTrimming = TextTrimming.CharacterEllipsis
             };
-            textBlock.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
+            textBlock.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
 
             var timeText = new TextBlock
             {
                 Text = entry.CopiedAt.ToString("h:mm tt"),
-                FontSize = 10,
-                Opacity = 0.5,
-                Margin = new Thickness(0, 3, 0, 0)
+                Margin = new Thickness(0, 2, 0, 0)
             };
-            timeText.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
+            timeText.SetResourceReference(FrameworkElement.StyleProperty, "GlassCaptionTextStyle");
 
             itemStack.Children.Add(textBlock);
             itemStack.Children.Add(timeText);
 
-            var btn = new Button
-            {
-                Content = itemStack,
-                HorizontalContentAlignment = HorizontalAlignment.Left,
-                Padding = new Thickness(10, 7, 10, 7),
-                Margin = new Thickness(0, 0, 0, 5),
-                Background = CardBgBrush,
-                BorderThickness = new Thickness(0),
-                Cursor = System.Windows.Input.Cursors.Hand
-            };
+            var btn = new Button { Content = itemStack };
+            btn.SetResourceReference(FrameworkElement.StyleProperty, "GlassListRowButtonStyle");
             btn.Click += (_, _) => CopyBack(entry.Text);
             _popupListPanel.Children.Add(btn);
         }
@@ -270,10 +239,7 @@ public sealed class ClipboardWidget : IWidget
         {
             _ignoreNextClipboardEvent = true;
             System.Windows.Clipboard.SetText(text);
-            if (_popupStatusText is not null)
-            {
-                _popupStatusText.Text = "✓ Copied to clipboard";
-            }
+            if (_popupStatusText is not null) _popupStatusText.Text = "Copied back to clipboard";
         }
         catch (Exception ex)
         {
@@ -300,7 +266,6 @@ public sealed class ClipboardWidget : IWidget
     {
         if (_disposed) return;
         _disposed = true;
-
         if (_listenerSource is not null)
         {
             try
@@ -311,7 +276,7 @@ public sealed class ClipboardWidget : IWidget
             }
             catch
             {
-                // Ignore shutdown cleanup errors.
+                // Ignore.
             }
             _listenerSource = null;
         }

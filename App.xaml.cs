@@ -36,6 +36,40 @@ public partial class App : Application
 
         try
         {
+#if DEBUG
+            if (e.Args.Any(a => a.Equals("--style-gallery", StringComparison.OrdinalIgnoreCase)))
+            {
+                _configService = new ConfigService();
+                _config = await _configService.LoadAsync();
+                _themeService = new ThemeService(_config.Appearance);
+                ApplyThemeResources(_themeService.CurrentPalette);
+
+                var gallery = new StyleGalleryWindow(_config.Appearance);
+                MainWindow = gallery;
+                ShutdownMode = ShutdownMode.OnMainWindowClose;
+
+                int capIdx = Array.FindIndex(e.Args, a => a.Equals("--capture-dir", StringComparison.OrdinalIgnoreCase));
+                if (capIdx >= 0 && capIdx + 1 < e.Args.Length)
+                {
+                    string outDir = e.Args[capIdx + 1];
+                    gallery.Loaded += async (_, _) =>
+                    {
+                        await Task.Delay(350);
+                        gallery.ApplyGalleryMode(isDark: true);
+                        await Task.Delay(250);
+                        gallery.SaveRenderedSnapshot(System.IO.Path.Combine(outDir, "gallery_dark.png"));
+
+                        gallery.ApplyGalleryMode(isDark: false);
+                        await Task.Delay(250);
+                        gallery.SaveRenderedSnapshot(System.IO.Path.Combine(outDir, "gallery_light.png"));
+                        gallery.Close();
+                    };
+                }
+
+                gallery.Show();
+                return;
+            }
+#endif
             Logger.Info($"Starting GlassDock (OS: {Environment.OSVersion.Version}, AcrylicSupported: {WindowBackdropHelper.IsAcrylicSupported})");
 
             _configService = new ConfigService();
@@ -105,6 +139,14 @@ public partial class App : Application
         SyncMonitorDocks();
     }
 
+    public void OpenStyleGallery()
+    {
+#if DEBUG
+        var gallery = new StyleGalleryWindow(_config?.Appearance);
+        gallery.Show();
+#endif
+    }
+
     private void OnThemeChanged(object? sender, DockThemePalette palette)
     {
         if (Dispatcher.CheckAccess())
@@ -119,14 +161,7 @@ public partial class App : Application
 
     private void ApplyThemeResources(DockThemePalette palette)
     {
-        Resources["DockSurfaceBrush"] = palette.DockSurfaceBrush;
-        Resources["DockBorderBrush"] = palette.DockBorderBrush;
-        Resources["DockTopHighlightBrush"] = palette.DockTopHighlightBrush;
-        Resources["SeparatorBrush"] = palette.SeparatorBrush;
-        Resources["TooltipBackgroundBrush"] = palette.TooltipBackgroundBrush;
-        Resources["TooltipBorderBrush"] = palette.TooltipBorderBrush;
-        Resources["TooltipForegroundBrush"] = palette.TooltipForegroundBrush;
-        Resources["RunningDotBrush"] = palette.RunningDotBrush;
+        ThemeService.ApplyToResources(Resources, palette);
     }
 
     private void RegisterExceptionHandlers()

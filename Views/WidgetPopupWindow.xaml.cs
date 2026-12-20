@@ -8,17 +8,28 @@ using GlassDock.Models;
 namespace GlassDock.Views;
 
 /// <summary>
-/// Shared rounded glass popup shell displayed directly above a dock widget icon.
-/// Automatically dismisses on outside click (Deactivated) or Escape key.
+/// Shared 20px-radius liquid-glass popup shell (powered by GlassPanel) positioned 12px above
+/// its anchor dock icon. Opens with 180ms scale(0.96->1)+fade, closes with 120ms fade+scale,
+/// and respects Windows "Animation effects".
 /// </summary>
 public partial class WidgetPopupWindow : Window
 {
+    private const double OuterPaddingLeft = 36.0;
+    private const double OuterPaddingBottom = 42.0;
+    private const double GapAboveDockDip = 12.0;
+
     private readonly Action? _onClosedCallback;
     private bool _isClosing;
 
     public string? OwnerWidgetId { get; }
 
-    public WidgetPopupWindow(string? widgetId, string title, UIElement content, Action? onClosedCallback = null)
+    public WidgetPopupWindow(
+        string? widgetId,
+        string title,
+        UIElement content,
+        Action? onClosedCallback = null,
+        Brush? tintOverride = null,
+        ImageSource? backdropImage = null)
     {
         OwnerWidgetId = widgetId;
         _onClosedCallback = onClosedCallback;
@@ -26,22 +37,27 @@ public partial class WidgetPopupWindow : Window
         InitializeComponent();
 
         TitleText.Text = title;
-        TitleText.Visibility = string.IsNullOrWhiteSpace(title) ? Visibility.Collapsed : Visibility.Visible;
+        HeaderRow.Visibility = string.IsNullOrWhiteSpace(title) ? Visibility.Collapsed : Visibility.Visible;
         ContentHost.Content = content;
 
-        PopupBorder.RenderTransformOrigin = new Point(0.5, 1.0);
-        PopupBorder.RenderTransform = new TranslateTransform(0, 10);
-        PopupBorder.Opacity = 0;
+        PopupGlassPanel.TintOverrideBrush = tintOverride;
+        PopupGlassPanel.BackdropImageSource = backdropImage;
 
         Deactivated += OnPopupDeactivated;
         PreviewKeyDown += OnPopupKeyDown;
         Closed += OnPopupClosed;
     }
 
+    public void UpdateDecoration(Brush? tintOverride, ImageSource? backdropImage)
+    {
+        if (_isClosing) return;
+        PopupGlassPanel.TintOverrideBrush = tintOverride;
+        PopupGlassPanel.BackdropImageSource = backdropImage;
+    }
+
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
-        // Hide popup from Alt+Tab while still allowing text input (Sticky Notes, Settings, etc.)
         try
         {
             var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
@@ -90,28 +106,30 @@ public partial class WidgetPopupWindow : Window
             double screenRight = monBoundsPx.Right / dpiX;
             double screenBottom = monBoundsPx.Bottom / dpiY;
 
+            double panelW = PopupGlassPanel.ActualWidth;
+            double panelH = PopupGlassPanel.ActualHeight;
             double left;
             double top;
 
             switch (dockPosition)
             {
                 case DockPosition.Left:
-                    left = anchorLeftDip + anchorW + 14.0;
-                    top = anchorTopDip + (anchorH - ActualHeight) / 2.0;
+                    left = anchorLeftDip + anchorW + GapAboveDockDip - OuterPaddingLeft;
+                    top = anchorTopDip + ((anchorH - ActualHeight) / 2.0);
                     break;
                 case DockPosition.Right:
-                    left = anchorLeftDip - ActualWidth - 14.0;
-                    top = anchorTopDip + (anchorH - ActualHeight) / 2.0;
+                    left = anchorLeftDip - panelW - GapAboveDockDip - OuterPaddingLeft;
+                    top = anchorTopDip + ((anchorH - ActualHeight) / 2.0);
                     break;
                 default:
-                    left = anchorLeftDip + (anchorW - ActualWidth) / 2.0;
-                    top = anchorTopDip - ActualHeight - 8.0;
+                    left = anchorLeftDip + ((anchorW - ActualWidth) / 2.0);
+                    // Sit GlassPanel cleanly 12px above the dock icon (compensating for transparent bottom shadow padding)
+                    top = anchorTopDip - panelH - GapAboveDockDip - 24.0;
                     break;
             }
 
-            // Clamp safely inside monitor bounds
-            Left = Math.Clamp(left, screenLeft + 8.0, Math.Max(screenLeft + 8.0, screenRight - ActualWidth - 8.0));
-            Top = Math.Clamp(top, screenTop + 8.0, Math.Max(screenTop + 8.0, screenBottom - ActualHeight - 8.0));
+            Left = Math.Clamp(left, screenLeft - OuterPaddingLeft + 8.0, Math.Max(screenLeft, screenRight - ActualWidth + OuterPaddingLeft - 8.0));
+            Top = Math.Clamp(top, screenTop - 12.0, Math.Max(screenTop, screenBottom - ActualHeight + OuterPaddingBottom - 8.0));
         }
         catch (Exception ex)
         {
@@ -121,39 +139,68 @@ public partial class WidgetPopupWindow : Window
 
     private void PlayOpenAnimation()
     {
+        if (!GlassWindowHelper.AreAnimationsEnabled())
+        {
+            PopupGlassPanel.Opacity = 1.0;
+            PopupScale.ScaleX = 1.0;
+            PopupScale.ScaleY = 1.0;
+            PopupSlide.Y = 0.0;
+            return;
+        }
+
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var dur = TimeSpan.FromMilliseconds(180);
 
-        var opacityAnim = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)) { EasingFunction = ease };
-        var slideAnim = new DoubleAnimation(10, 0, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease };
-
-        PopupBorder.BeginAnimation(OpacityProperty, opacityAnim);
-        ((TranslateTransform)PopupBorder.RenderTransform).BeginAnimation(TranslateTransform.YProperty, slideAnim);
+        PopupGlassPanel.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, dur) { EasingFunction = ease });
+        PopupScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.96, 1.0, dur) { EasingFunction = ease });
+        PopupScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.96, 1.0, dur) { EasingFunction = ease });
+        PopupSlide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, 0, dur) { EasingFunction = ease });
     }
+
+    private void OnCloseButtonClick(object sender, RoutedEventArgs e) => SafeClose();
 
     private void OnPopupKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Escape)
         {
+            e.Handled = true;
             SafeClose();
         }
     }
 
-    private void OnPopupDeactivated(object? sender, EventArgs e)
-    {
-        SafeClose();
-    }
+    private void OnPopupDeactivated(object? sender, EventArgs e) => SafeClose();
 
     public void SafeClose()
     {
         if (_isClosing) return;
         _isClosing = true;
+
+        if (!GlassWindowHelper.AreAnimationsEnabled() || !IsVisible)
+        {
+            CloseImmediately();
+            return;
+        }
+
+        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+        var dur = TimeSpan.FromMilliseconds(120);
+
+        var fade = new DoubleAnimation(1, 0, dur) { EasingFunction = ease };
+        fade.Completed += (_, _) => CloseImmediately();
+
+        PopupGlassPanel.BeginAnimation(OpacityProperty, fade);
+        PopupScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.0, 0.96, dur) { EasingFunction = ease });
+        PopupScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.0, 0.96, dur) { EasingFunction = ease });
+    }
+
+    private void CloseImmediately()
+    {
         try
         {
-            Close();
+            if (IsLoaded) Close();
         }
         catch
         {
-            // Already closing.
+            // Already closed.
         }
     }
 

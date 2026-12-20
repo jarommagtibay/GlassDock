@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Threading;
 using GlassDock.Core;
@@ -11,15 +12,18 @@ using GlassDock.Models;
 namespace GlassDock.Widgets.Weather;
 
 /// <summary>
-/// Weather widget powered by Open-Meteo (no API key required).
-/// Supports configured location or automatic IP geolocation, displays live temperature
-/// on the dock icon, shows a 3-day forecast popup, and refreshes asynchronously every 30 min.
+/// Liquid-glass Weather widget powered by Open-Meteo (no API key):
+/// - Soft condition-tinted gradient behind popup (clear = warm blue, rain = slate, night = deep indigo)
+/// - 34pt light Big Number temperature + 3 rounded glass forecast tiles (icon, high, low)
+/// - 30-minute async refresh, zero UI-thread blocking
 /// </summary>
 public sealed class WeatherWidget : IWidget
 {
-    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Color.FromArgb(0xD8, 0x1E, 0x35, 0x52));
-    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Color.FromArgb(0x45, 0xFF, 0xFF, 0xFF));
-    private static readonly SolidColorBrush CardBgBrush = FreezeBrush(Color.FromArgb(0x22, 0x80, 0x80, 0x80));
+    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Color.FromArgb(0xCC, 0x1A, 0x30, 0x4E));
+    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
+    private static readonly LinearGradientBrush ClearTint = FreezeGradient(Color.FromArgb(0x38, 0x38, 0x98, 0xF8), Color.FromArgb(0x18, 0x0A, 0x5E, 0xB8));
+    private static readonly LinearGradientBrush RainTint = FreezeGradient(Color.FromArgb(0x40, 0x47, 0x55, 0x69), Color.FromArgb(0x22, 0x1E, 0x29, 0x3B));
+    private static readonly LinearGradientBrush NightTint = FreezeGradient(Color.FromArgb(0x46, 0x31, 0x2E, 0x81), Color.FromArgb(0x28, 0x1E, 0x1B, 0x4B));
 
     private readonly DockConfig _config;
     private readonly Dispatcher _dispatcher;
@@ -39,11 +43,10 @@ public sealed class WeatherWidget : IWidget
     private bool _isFetching;
     private bool _disposed;
 
-    // Live popup elements
     private TextBlock? _popupLocationText;
     private TextBlock? _popupBigTempText;
     private TextBlock? _popupConditionText;
-    private StackPanel? _popupForecastPanel;
+    private UniformGrid? _popupForecastGrid;
 
     private sealed record DayForecast(string DayLabel, string Glyph, double MaxC, double MinC);
 
@@ -51,6 +54,7 @@ public sealed class WeatherWidget : IWidget
     public string Title => "Weather";
     public ImageSource? Icon => null;
     public string GlanceText { get; private set; } = "Weather";
+    public Brush? PopupTintBrush => ResolveConditionTint();
 
     public event EventHandler? Updated;
 
@@ -62,7 +66,7 @@ public sealed class WeatherWidget : IWidget
         _dockGlyphText = new TextBlock
         {
             Text = "⛅",
-            FontSize = 16,
+            FontSize = 15,
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(0, 3, 0, 0)
         };
@@ -71,7 +75,7 @@ public sealed class WeatherWidget : IWidget
         {
             Text = "--°",
             FontSize = 13,
-            FontWeight = FontWeights.Bold,
+            FontWeight = FontWeights.SemiBold,
             Foreground = Brushes.White,
             HorizontalAlignment = HorizontalAlignment.Center
         };
@@ -95,7 +99,6 @@ public sealed class WeatherWidget : IWidget
             Child = stack
         };
 
-        // Strict 30-minute polling interval
         _refreshTimer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
         {
             Interval = TimeSpan.FromMinutes(30)
@@ -110,39 +113,29 @@ public sealed class WeatherWidget : IWidget
 
     public UIElement CreatePopup()
     {
-        var root = new StackPanel { Width = 280 };
+        var root = new StackPanel { Width = 288 }; // 320px popup
 
-        var header = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+        var header = new Grid { Margin = new Thickness(0, 0, 0, 14) };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var leftInfo = new StackPanel();
+        var leftInfo = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         _popupLocationText = new TextBlock
         {
-            FontSize = 14,
+            FontSize = 15,
             FontWeight = FontWeights.SemiBold,
             Text = _locationName
         };
-        _popupLocationText.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
+        _popupLocationText.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
 
-        _popupConditionText = new TextBlock
-        {
-            FontSize = 12,
-            Opacity = 0.72,
-            Margin = new Thickness(0, 2, 0, 0)
-        };
-        _popupConditionText.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
+        _popupConditionText = new TextBlock { Margin = new Thickness(0, 3, 0, 0) };
+        _popupConditionText.SetResourceReference(FrameworkElement.StyleProperty, "GlassCaptionTextStyle");
 
         leftInfo.Children.Add(_popupLocationText);
         leftInfo.Children.Add(_popupConditionText);
 
-        _popupBigTempText = new TextBlock
-        {
-            FontSize = 32,
-            FontWeight = FontWeights.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        _popupBigTempText.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
+        _popupBigTempText = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+        _popupBigTempText.SetResourceReference(FrameworkElement.StyleProperty, "GlassBigNumberTextStyle");
 
         Grid.SetColumn(leftInfo, 0);
         Grid.SetColumn(_popupBigTempText, 1);
@@ -150,29 +143,19 @@ public sealed class WeatherWidget : IWidget
         header.Children.Add(_popupBigTempText);
         root.Children.Add(header);
 
-        var forecastCard = new Border
-        {
-            Background = CardBgBrush,
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(12, 8, 12, 8)
-        };
-
-        _popupForecastPanel = new StackPanel();
-        forecastCard.Child = _popupForecastPanel;
-        root.Children.Add(forecastCard);
+        // 3 rounded glass forecast tiles (icon, high, low)
+        _popupForecastGrid = new UniformGrid { Columns = 3, Margin = new Thickness(-4, 0, -4, 0) };
+        root.Children.Add(_popupForecastGrid);
 
         var refreshBtn = new Button
         {
-            Content = "↻ Refresh",
+            Content = "Refresh",
             HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0, 8, 0, 0),
-            Padding = new Thickness(10, 4, 10, 4),
-            Background = CardBgBrush,
-            BorderThickness = new Thickness(0),
-            FontSize = 11.5,
-            Cursor = System.Windows.Input.Cursors.Hand
+            Margin = new Thickness(0, 12, 0, 0),
+            Padding = new Thickness(12, 5, 12, 5),
+            FontSize = 11.5
         };
-        refreshBtn.SetResourceReference(Button.ForegroundProperty, "TooltipForegroundBrush");
+        refreshBtn.SetResourceReference(FrameworkElement.StyleProperty, "GlassSecondaryButtonStyle");
         refreshBtn.Click += (_, _) => _ = RefreshWeatherAsync();
         root.Children.Add(refreshBtn);
 
@@ -194,7 +177,7 @@ public sealed class WeatherWidget : IWidget
         _popupLocationText = null;
         _popupBigTempText = null;
         _popupConditionText = null;
-        _popupForecastPanel = null;
+        _popupForecastGrid = null;
     }
 
     public async Task RefreshWeatherAsync()
@@ -244,7 +227,7 @@ public sealed class WeatherWidget : IWidget
                 string dateStr = dates[i].GetString() ?? "";
                 string dayLabel = i == 0
                     ? "Today"
-                    : (DateTime.TryParse(dateStr, out var dt) ? dt.ToString("dddd", CultureInfo.CurrentCulture) : dateStr);
+                    : (DateTime.TryParse(dateStr, out var dt) ? dt.ToString("ddd", CultureInfo.CurrentCulture) : dateStr);
 
                 int dCode = codes[i].GetInt32();
                 list.Add(new DayForecast(dayLabel, GetWeatherGlyph(dCode), maxes[i].GetDouble(), mins[i].GetDouble()));
@@ -273,6 +256,14 @@ public sealed class WeatherWidget : IWidget
         }
     }
 
+    private Brush ResolveConditionTint()
+    {
+        int hour = DateTime.Now.Hour;
+        if (hour < 6 || hour >= 20) return NightTint;
+        if (_currentWeatherCode >= 45) return RainTint;
+        return ClearTint;
+    }
+
     private async Task<(double Lat, double Lon, string City)?> ResolveCoordinatesAsync()
     {
         if (_config.Widgets.WeatherLatitude.HasValue && _config.Widgets.WeatherLongitude.HasValue)
@@ -283,7 +274,6 @@ public sealed class WeatherWidget : IWidget
             return (_config.Widgets.WeatherLatitude.Value, _config.Widgets.WeatherLongitude.Value, label);
         }
 
-        // Geocode user-configured city name via Open-Meteo Geocoding API (no key)
         if (!string.IsNullOrWhiteSpace(_config.Widgets.WeatherLocation))
         {
             try
@@ -303,11 +293,10 @@ public sealed class WeatherWidget : IWidget
             }
             catch
             {
-                // Fall back to IP geolocation
+                // Fall back to IP lookup.
             }
         }
 
-        // Automatic IP geolocation (no key required)
         try
         {
             string json = await _http.GetStringAsync("https://get.geojs.io/v1/ip/geo.json").ConfigureAwait(false);
@@ -323,7 +312,7 @@ public sealed class WeatherWidget : IWidget
         }
         catch
         {
-            // Network offline or blocked.
+            // Offline.
         }
 
         return null;
@@ -346,7 +335,7 @@ public sealed class WeatherWidget : IWidget
 
     private void UpdatePopupUi()
     {
-        if (_popupLocationText is null || _popupBigTempText is null || _popupConditionText is null || _popupForecastPanel is null)
+        if (_popupLocationText is null || _popupBigTempText is null || _popupConditionText is null || _popupForecastGrid is null)
         {
             return;
         }
@@ -356,44 +345,38 @@ public sealed class WeatherWidget : IWidget
         string cond = GetWeatherDescription(_currentWeatherCode);
         _popupConditionText.Text = _windKmh.HasValue ? $"{cond} · Wind {_windKmh:F0} km/h" : cond;
 
-        _popupForecastPanel.Children.Clear();
-        if (_forecast.Count == 0)
-        {
-            var loading = new TextBlock { Text = "Fetching 3-day forecast...", FontSize = 12, Opacity = 0.65 };
-            loading.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
-            _popupForecastPanel.Children.Add(loading);
-            return;
-        }
-
+        _popupForecastGrid.Children.Clear();
         foreach (var day in _forecast)
         {
-            var row = new Grid { Margin = new Thickness(0, 4, 0, 4) };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
 
-            var dayText = new TextBlock { Text = day.DayLabel, FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center };
-            dayText.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
+            var dayLbl = new TextBlock { Text = day.DayLabel, FontSize = 11.5, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center };
+            dayLbl.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
 
-            var glyphText = new TextBlock { Text = day.Glyph, FontSize = 15, HorizontalAlignment = HorizontalAlignment.Center };
+            var glyphLbl = new TextBlock { Text = day.Glyph, FontSize = 20, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 6) };
 
-            var rangeText = new TextBlock
+            var hiLbl = new TextBlock { Text = FormatTemp(day.MaxC), FontSize = 13, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center };
+            hiLbl.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+
+            var loLbl = new TextBlock { Text = FormatTemp(day.MinC), FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center };
+            loLbl.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+
+            stack.Children.Add(dayLbl);
+            stack.Children.Add(glyphLbl);
+            stack.Children.Add(hiLbl);
+            stack.Children.Add(loLbl);
+
+            var tile = new Border
             {
-                Text = $"{FormatTemp(day.MaxC)} / {FormatTemp(day.MinC)}",
-                FontSize = 12,
-                Opacity = 0.85,
-                VerticalAlignment = VerticalAlignment.Center
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(8, 10, 8, 10),
+                Margin = new Thickness(4, 0, 4, 0),
+                BorderThickness = new Thickness(1),
+                Child = stack
             };
-            rangeText.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
-
-            Grid.SetColumn(dayText, 0);
-            Grid.SetColumn(glyphText, 1);
-            Grid.SetColumn(rangeText, 2);
-
-            row.Children.Add(dayText);
-            row.Children.Add(glyphText);
-            row.Children.Add(rangeText);
-            _popupForecastPanel.Children.Add(row);
+            tile.SetResourceReference(Border.BackgroundProperty, "GlassSubtleFillBrush");
+            tile.SetResourceReference(Border.BorderBrushProperty, "IconPlateBorderBrush");
+            _popupForecastGrid.Children.Add(tile);
         }
     }
 
@@ -436,6 +419,13 @@ public sealed class WeatherWidget : IWidget
         var b = new SolidColorBrush(c);
         b.Freeze();
         return b;
+    }
+
+    private static LinearGradientBrush FreezeGradient(Color top, Color bottom)
+    {
+        var g = new LinearGradientBrush(top, bottom, new Point(0, 0), new Point(0, 1));
+        g.Freeze();
+        return g;
     }
 
     public void Dispose()

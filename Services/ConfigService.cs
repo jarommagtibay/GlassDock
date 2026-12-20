@@ -80,6 +80,8 @@ public sealed class ConfigService
         config.Appearance.MagnificationScale = Math.Clamp(config.Appearance.MagnificationScale, 1.0, 2.0);
         config.Appearance.CornerRadius = Math.Clamp(config.Appearance.CornerRadius, 8.0, 36.0);
         config.Appearance.ScreenEdgeMargin = Math.Clamp(config.Appearance.ScreenEdgeMargin, 0.0, 48.0);
+        config.Appearance.BlurStrength = Math.Clamp(config.Appearance.BlurStrength, 0.25, 1.5);
+        config.Appearance.TintStrength = Math.Clamp(config.Appearance.TintStrength, 0.5, 1.5);
     }
 
     private static DockConfig CreateDefaultConfig() => new()
@@ -88,10 +90,14 @@ public sealed class ConfigService
         Appearance = new AppearanceConfig
         {
             Theme = ThemeMode.System,
+            GlassQuality = GlassQuality.High,
             IconSize = 48.0,
             MagnificationScale = 1.6,
-            CornerRadius = 22.0,
+            CornerRadius = 24.0,
             ScreenEdgeMargin = 12.0,
+            BlurStrength = 1.0,
+            TintStrength = 1.0,
+            UniformIconPlates = true,
             ReducedTransparency = false
         },
         Behavior = new BehaviorConfig

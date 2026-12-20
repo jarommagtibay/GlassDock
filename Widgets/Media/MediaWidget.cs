@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
@@ -14,23 +15,24 @@ using Windows.Media.Control;
 namespace GlassDock.Widgets.Media;
 
 /// <summary>
-/// Spotify & Media Controls widget powered by Windows GlobalSystemMediaTransportControlsSessionManager.
-/// 100% event-driven when idle (zero polling); runs equalizer animation ONLY while actively playing,
-/// and updates progress bar ONLY while popup is open & playing.
+/// Liquid-glass Spotify & Media Controls widget:
+/// - 72px album art (14px radius, soft shadow) + cached blurred album-art color wash at 35% behind popup
+/// - Thin 4px progress bar that smoothly thickens to 8px on hover
+/// - Circular Prev (36px), Play/Pause (48px accent-filled), Next (36px) with Segoe Fluent Icons
+/// - Accent-colored 3-bar dock equalizer running ONLY while playing
+/// - Optional Spotify Web API OAuth PKCE integration when Client ID is configured
 /// </summary>
 public sealed class MediaWidget : IWidget
 {
-    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Color.FromArgb(0xD8, 0x1D, 0x26, 0x22));
-    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Color.FromArgb(0x45, 0xFF, 0xFF, 0xFF));
-    private static readonly SolidColorBrush SpotifyGreenBrush = FreezeBrush(Color.FromRgb(0x1D, 0xB9, 0x54));
-    private static readonly SolidColorBrush EqBgBrush = FreezeBrush(Color.FromArgb(0xB8, 0x0D, 0x10, 0x15));
-    private static readonly SolidColorBrush ControlBgBrush = FreezeBrush(Color.FromArgb(0x28, 0x80, 0x80, 0x80));
-    private static readonly SolidColorBrush TrackBgBrush = FreezeBrush(Color.FromArgb(0x38, 0x80, 0x80, 0x80));
+    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Color.FromArgb(0xCC, 0x18, 0x1C, 0x24));
+    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
+    private static readonly SolidColorBrush EqBgBrush = FreezeBrush(Color.FromArgb(0xBA, 0x0C, 0x0E, 0x14));
 
     private readonly DockConfig _config;
     private readonly Dispatcher _dispatcher;
     private readonly SpotifyPkceAuthService _spotifyAuth = new();
     private readonly ConcurrentDictionary<string, BitmapImage> _albumArtCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ImageSource> _blurredBackdropCache = new(StringComparer.OrdinalIgnoreCase);
 
     // Dock tile visuals
     private readonly Border _dockTile;
@@ -42,19 +44,21 @@ public sealed class MediaWidget : IWidget
     private int _eqPhase;
     private bool _eqAnimating;
 
-    // GSMTC session state
+    // GSMTC state
     private GlobalSystemMediaTransportControlsSessionManager? _sessionManager;
     private GlobalSystemMediaTransportControlsSession? _currentSession;
     private string _trackTitle = "Not Playing";
     private string _trackArtist = "Open Spotify, YouTube, or VLC";
     private string _sourceApp = string.Empty;
     private bool _isPlaying;
+    private string _currentArtKey = string.Empty;
     private BitmapImage? _currentArt;
+    private ImageSource? _currentBlurredArt;
     private TimeSpan _position = TimeSpan.Zero;
     private TimeSpan _duration = TimeSpan.Zero;
     private DateTimeOffset _lastTimelineUpdateUtc = DateTimeOffset.UtcNow;
 
-    // Popup live controls (updated only while open)
+    // Popup live controls
     private readonly DispatcherTimer _popupProgressTimer;
     private bool _isPopupOpen;
     private Image? _popupArtImage;
@@ -62,16 +66,19 @@ public sealed class MediaWidget : IWidget
     private TextBlock? _popupTitleText;
     private TextBlock? _popupArtistText;
     private TextBlock? _popupSourceText;
-    private Button? _popupPlayPauseBtn;
-    private ProgressBar? _popupProgressBar;
+    private TextBlock? _popupPlayPauseGlyph;
+    private Border? _progressTrackBorder;
+    private Border? _progressFillBorder;
     private TextBlock? _popupElapsedText;
     private TextBlock? _popupDurationText;
+    private double _lastProgressRatio;
     private bool _disposed;
 
     public string Id => "media";
     public string Title => "Now Playing";
     public ImageSource? Icon => _currentArt;
     public string GlanceText { get; private set; } = "Media";
+    public ImageSource? PopupBackdropImage => _currentBlurredArt;
 
     public event EventHandler? Updated;
 
@@ -80,7 +87,6 @@ public sealed class MediaWidget : IWidget
         _config = config;
         _dispatcher = Application.Current.Dispatcher;
 
-        // Build dock tile (album art + tiny equalizer badge when playing)
         _dockArtImage = new Image
         {
             Stretch = Stretch.UniformToFill,
@@ -90,12 +96,13 @@ public sealed class MediaWidget : IWidget
 
         _dockFallbackGlyph = new TextBlock
         {
-            Text = "♫",
-            FontSize = 22,
-            Foreground = SpotifyGreenBrush,
+            Text = "\uEC4F", // Segoe Fluent MusicNote
+            FontFamily = (FontFamily)Application.Current.Resources["GlassIconFontFamily"],
+            FontSize = 20,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
+        _dockFallbackGlyph.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
 
         var eqPanel = new StackPanel
         {
@@ -116,11 +123,11 @@ public sealed class MediaWidget : IWidget
                 Height = 10,
                 RadiusX = 1.2,
                 RadiusY = 1.2,
-                Fill = SpotifyGreenBrush,
                 Margin = new Thickness(1, 0, 1, 0),
                 RenderTransformOrigin = new Point(0.5, 1.0),
                 RenderTransform = scale
             };
+            bar.SetResourceReference(Shape.FillProperty, "AccentBrush");
             eqPanel.Children.Add(bar);
         }
 
@@ -136,10 +143,7 @@ public sealed class MediaWidget : IWidget
             Visibility = Visibility.Collapsed
         };
 
-        var tileGrid = new Grid
-        {
-            ClipToBounds = true
-        };
+        var tileGrid = new Grid { ClipToBounds = true };
         tileGrid.Children.Add(_dockFallbackGlyph);
         tileGrid.Children.Add(_dockArtImage);
         tileGrid.Children.Add(_eqOverlay);
@@ -156,14 +160,12 @@ public sealed class MediaWidget : IWidget
             Child = tileGrid
         };
 
-        // Ultra-low-overhead stepped equalizer timer (~3.8 fps, runs ONLY while actively playing)
         _eqTimer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
         {
-            Interval = TimeSpan.FromMilliseconds(260)
+            Interval = TimeSpan.FromMilliseconds(360)
         };
         _eqTimer.Tick += OnEqualizerTick;
 
-        // Progress bar timer runs ONLY when popup is open AND playback is active
         _popupProgressTimer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
         {
             Interval = TimeSpan.FromSeconds(1)
@@ -191,9 +193,7 @@ public sealed class MediaWidget : IWidget
         }
     }
 
-    private void OnCurrentSessionChanged(
-        GlobalSystemMediaTransportControlsSessionManager sender,
-        CurrentSessionChangedEventArgs args)
+    private void OnCurrentSessionChanged(GlobalSystemMediaTransportControlsSessionManager sender, CurrentSessionChangedEventArgs args)
     {
         if (_disposed) return;
         AttachSession(sender.GetCurrentSession());
@@ -211,7 +211,7 @@ public sealed class MediaWidget : IWidget
             }
             catch
             {
-                // Old session may already be disposed by Windows.
+                // Old session disposed.
             }
         }
 
@@ -219,13 +219,14 @@ public sealed class MediaWidget : IWidget
 
         if (_currentSession is null)
         {
-            _dispatcher.BeginInvoke(() =>
+            _ = _dispatcher.BeginInvoke(() =>
             {
                 _trackTitle = "Not Playing";
                 _trackArtist = "Open Spotify, YouTube, or VLC";
                 _sourceApp = string.Empty;
                 _isPlaying = false;
                 _currentArt = null;
+                _currentBlurredArt = null;
                 _position = TimeSpan.Zero;
                 _duration = TimeSpan.Zero;
                 SyncAllUi();
@@ -236,7 +237,6 @@ public sealed class MediaWidget : IWidget
         _currentSession.MediaPropertiesChanged += OnMediaPropertiesChanged;
         _currentSession.PlaybackInfoChanged += OnPlaybackInfoChanged;
         _currentSession.TimelinePropertiesChanged += OnTimelinePropertiesChanged;
-
         _ = RefreshSessionAsync(_currentSession);
     }
 
@@ -289,7 +289,9 @@ public sealed class MediaWidget : IWidget
                 _trackArtist = artist;
                 _sourceApp = source;
                 _isPlaying = playing;
+                _currentArtKey = artKey;
                 _currentArt = art;
+                _currentBlurredArt = (_isPopupOpen && art is not null) ? GetOrRenderBlurredBackdrop(artKey, art) : null;
                 _position = timeline?.Position ?? TimeSpan.Zero;
                 _duration = timeline?.EndTime ?? TimeSpan.Zero;
                 _lastTimelineUpdateUtc = timeline?.LastUpdatedTime ?? DateTimeOffset.UtcNow;
@@ -302,15 +304,53 @@ public sealed class MediaWidget : IWidget
         }
     }
 
+    /// <summary>
+    /// Renders a heavily blurred copy of the album art ONCE per track and freezes it
+    /// so the Media popup's GlassPanel gets a rich song-colored wash at 0% idle CPU.
+    /// </summary>
+    private ImageSource? GetOrRenderBlurredBackdrop(string key, BitmapImage source)
+    {
+        if (_blurredBackdropCache.TryGetValue(key, out var cached))
+        {
+            return cached;
+        }
+
+        try
+        {
+            const int size = 128;
+            var img = new Image
+            {
+                Source = source,
+                Width = size,
+                Height = size,
+                Stretch = Stretch.UniformToFill,
+                Effect = new BlurEffect { Radius = 36, RenderingBias = RenderingBias.Performance }
+            };
+            img.Measure(new Size(size, size));
+            img.Arrange(new Rect(0, 0, size, size));
+
+            var rtb = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(img);
+            rtb.Freeze();
+
+            if (_blurredBackdropCache.Count > 16) _blurredBackdropCache.Clear();
+            _blurredBackdropCache[key] = rtb;
+            return rtb;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private Task RefreshPlaybackStateAsync(GlobalSystemMediaTransportControlsSession session)
     {
         if (_disposed) return Task.CompletedTask;
-
         try
         {
             var playback = session.GetPlaybackInfo();
             bool playing = playback?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
-            _dispatcher.BeginInvoke(() =>
+            _ = _dispatcher.BeginInvoke(() =>
             {
                 _isPlaying = playing;
                 SyncAllUi();
@@ -318,22 +358,19 @@ public sealed class MediaWidget : IWidget
         }
         catch
         {
-            // Ignore transient session errors.
+            // Ignore transient errors.
         }
-
         return Task.CompletedTask;
     }
 
     private void RefreshTimelineState(GlobalSystemMediaTransportControlsSession session)
     {
         if (_disposed) return;
-
         try
         {
             var timeline = session.GetTimelineProperties();
             if (timeline is null) return;
-
-            _dispatcher.BeginInvoke(() =>
+            _ = _dispatcher.BeginInvoke(() =>
             {
                 _position = timeline.Position;
                 _duration = timeline.EndTime;
@@ -343,7 +380,7 @@ public sealed class MediaWidget : IWidget
         }
         catch
         {
-            // Ignore transient session errors.
+            // Ignore.
         }
     }
 
@@ -376,7 +413,6 @@ public sealed class MediaWidget : IWidget
     {
         if (_disposed) return;
 
-        // Update dock tile
         if (_currentArt is not null)
         {
             _dockArtImage.Source = _currentArt;
@@ -398,7 +434,6 @@ public sealed class MediaWidget : IWidget
 
         Updated?.Invoke(this, EventArgs.Empty);
 
-        // Update popup if open
         if (_isPopupOpen)
         {
             UpdatePopupDetailsUi();
@@ -408,12 +443,13 @@ public sealed class MediaWidget : IWidget
 
     private void SetEqualizerRunning(bool playing)
     {
+        bool animate = playing && GlassWindowHelper.AreAnimationsEnabled();
         _eqOverlay.Visibility = playing ? Visibility.Visible : Visibility.Collapsed;
 
-        if (playing == _eqAnimating) return;
-        _eqAnimating = playing;
+        if (animate == _eqAnimating) return;
+        _eqAnimating = animate;
 
-        if (playing)
+        if (animate)
         {
             _eqTimer.Start();
         }
@@ -422,7 +458,7 @@ public sealed class MediaWidget : IWidget
             _eqTimer.Stop();
             for (int i = 0; i < _eqBars.Length; i++)
             {
-                _eqBars[i].ScaleY = 0.35;
+                _eqBars[i].ScaleY = playing ? 0.65 : 0.35;
             }
         }
     }
@@ -449,11 +485,11 @@ public sealed class MediaWidget : IWidget
 
     public UIElement CreatePopup()
     {
-        var root = new StackPanel { Width = 304 };
+        var root = new StackPanel { Width = 288 }; // 288 + 32 padding = 320px popup
 
-        // Top row: album art + track info
-        var topGrid = new Grid { Margin = new Thickness(0, 0, 0, 12) };
-        topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(68) });
+        // Top row: 72px album art (14px radius, soft shadow) + track metadata
+        var topGrid = new Grid { Margin = new Thickness(0, 0, 0, 14) };
+        topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(76) });
         topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
         _popupArtImage = new Image { Stretch = Stretch.UniformToFill };
@@ -461,27 +497,37 @@ public sealed class MediaWidget : IWidget
 
         _popupFallbackGlyph = new TextBlock
         {
-            Text = "♫",
+            Text = "\uEC4F",
+            FontFamily = (FontFamily)Application.Current.Resources["GlassIconFontFamily"],
             FontSize = 28,
-            Foreground = SpotifyGreenBrush,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
+        _popupFallbackGlyph.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
 
-        var artHost = new Grid();
-        artHost.Children.Add(_popupFallbackGlyph);
-        artHost.Children.Add(_popupArtImage);
+        var artClipHost = new Grid();
+        artClipHost.Children.Add(_popupFallbackGlyph);
+        artClipHost.Children.Add(_popupArtImage);
+        artClipHost.Clip = new RectangleGeometry(new Rect(0, 0, 72, 72), 14, 14);
 
         var artBorder = new Border
         {
-            Width = 64,
-            Height = 64,
-            CornerRadius = new CornerRadius(12),
+            Width = 72,
+            Height = 72,
+            CornerRadius = new CornerRadius(14),
             Background = TileBgBrush,
             BorderBrush = TileBorderBrush,
             BorderThickness = new Thickness(1),
-            ClipToBounds = true,
-            Child = artHost
+            Child = artClipHost,
+            Effect = new DropShadowEffect
+            {
+                Color = Colors.Black,
+                BlurRadius = 16,
+                ShadowDepth = 4,
+                Direction = 270,
+                Opacity = 0.32,
+                RenderingBias = RenderingBias.Performance
+            }
         };
         Grid.SetColumn(artBorder, 0);
         topGrid.Children.Add(artBorder);
@@ -489,33 +535,31 @@ public sealed class MediaWidget : IWidget
         var infoStack = new StackPanel
         {
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(12, 0, 0, 0)
+            Margin = new Thickness(14, 0, 0, 0)
         };
 
         _popupTitleText = new TextBlock
         {
-            FontSize = 14.5,
+            FontSize = 15,
             FontWeight = FontWeights.SemiBold,
             TextTrimming = TextTrimming.CharacterEllipsis
         };
-        _popupTitleText.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
+        _popupTitleText.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
 
         _popupArtistText = new TextBlock
         {
-            FontSize = 12.5,
-            Opacity = 0.78,
+            FontSize = 13,
             TextTrimming = TextTrimming.CharacterEllipsis,
             Margin = new Thickness(0, 2, 0, 0)
         };
-        _popupArtistText.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
+        _popupArtistText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
 
         _popupSourceText = new TextBlock
         {
             FontSize = 11,
-            Opacity = 0.55,
-            Margin = new Thickness(0, 4, 0, 0)
+            Margin = new Thickness(0, 6, 0, 0)
         };
-        _popupSourceText.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
+        _popupSourceText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
 
         infoStack.Children.Add(_popupTitleText);
         infoStack.Children.Add(_popupArtistText);
@@ -525,28 +569,44 @@ public sealed class MediaWidget : IWidget
         topGrid.Children.Add(infoStack);
         root.Children.Add(topGrid);
 
-        // Progress bar + timestamps
-        _popupProgressBar = new ProgressBar
+        // Interactive 4px progress bar that smoothly thickens to 8px on hover
+        _progressFillBorder = new Border
         {
-            Height = 5,
-            Minimum = 0,
-            Maximum = 100,
-            Value = 0,
-            Foreground = SpotifyGreenBrush,
-            Background = TrackBgBrush,
-            BorderThickness = new Thickness(0)
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Width = 0,
+            CornerRadius = new CornerRadius(4)
         };
-        root.Children.Add(_popupProgressBar);
+        _progressFillBorder.SetResourceReference(Border.BackgroundProperty, "AccentBrush");
 
-        var timeGrid = new Grid { Margin = new Thickness(0, 4, 0, 10) };
+        _progressTrackBorder = new Border
+        {
+            Height = 4,
+            CornerRadius = new CornerRadius(4),
+            ClipToBounds = true,
+            Child = _progressFillBorder
+        };
+        _progressTrackBorder.SetResourceReference(Border.BackgroundProperty, "GlassTrackBrush");
+
+        var progressHoverArea = new Grid
+        {
+            Height = 14,
+            Background = Brushes.Transparent,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { _progressTrackBorder }
+        };
+        progressHoverArea.MouseEnter += (_, _) => AnimateProgressThickness(8);
+        progressHoverArea.MouseLeave += (_, _) => AnimateProgressThickness(4);
+        root.Children.Add(progressHoverArea);
+
+        var timeGrid = new Grid { Margin = new Thickness(0, 2, 0, 12) };
         timeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         timeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        _popupElapsedText = new TextBlock { FontSize = 10.5, Opacity = 0.65, Text = "0:00" };
-        _popupElapsedText.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
+        _popupElapsedText = new TextBlock { Text = "0:00" };
+        _popupElapsedText.SetResourceReference(FrameworkElement.StyleProperty, "GlassCaptionTextStyle");
 
-        _popupDurationText = new TextBlock { FontSize = 10.5, Opacity = 0.65, Text = "0:00" };
-        _popupDurationText.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
+        _popupDurationText = new TextBlock { Text = "0:00" };
+        _popupDurationText.SetResourceReference(FrameworkElement.StyleProperty, "GlassCaptionTextStyle");
 
         Grid.SetColumn(_popupElapsedText, 0);
         Grid.SetColumn(_popupDurationText, 1);
@@ -554,43 +614,54 @@ public sealed class MediaWidget : IWidget
         timeGrid.Children.Add(_popupDurationText);
         root.Children.Add(timeGrid);
 
-        // Transport controls (Prev / Play-Pause / Next)
+        // Transport controls: Prev (36px), Play/Pause (48px largest accent circle), Next (36px)
         var controls = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Center
         };
 
-        var prevBtn = CreateTransportButton("⏮", 36, 36);
+        var prevBtn = CreateGlyphCircleButton("\uE892", 36, 15, "Previous track", isAccent: false);
         prevBtn.Click += async (_, _) => await SafeSessionCallAsync(s => s.TrySkipPreviousAsync().AsTask());
 
-        _popupPlayPauseBtn = CreateTransportButton("▶", 44, 44);
-        _popupPlayPauseBtn.Margin = new Thickness(14, 0, 14, 0);
-        _popupPlayPauseBtn.Background = SpotifyGreenBrush;
-        _popupPlayPauseBtn.Foreground = Brushes.White;
-        _popupPlayPauseBtn.Click += async (_, _) => await SafeSessionCallAsync(s => s.TryTogglePlayPauseAsync().AsTask());
+        _popupPlayPauseGlyph = new TextBlock
+        {
+            Text = "\uE768",
+            FontFamily = (FontFamily)Application.Current.Resources["GlassIconFontFamily"],
+            FontSize = 20,
+            Foreground = Brushes.White
+        };
 
-        var nextBtn = CreateTransportButton("⏭", 36, 36);
+        var playBtn = new Button
+        {
+            Width = 48,
+            Height = 48,
+            Margin = new Thickness(16, 0, 16, 0),
+            Content = _popupPlayPauseGlyph,
+            BorderThickness = new Thickness(1)
+        };
+        System.Windows.Automation.AutomationProperties.SetName(playBtn, "Play or Pause");
+        playBtn.SetResourceReference(FrameworkElement.StyleProperty, "GlassCircleButtonStyle");
+        playBtn.SetResourceReference(Button.BackgroundProperty, "AccentBrush");
+        playBtn.Click += async (_, _) => await SafeSessionCallAsync(s => s.TryTogglePlayPauseAsync().AsTask());
+
+        var nextBtn = CreateGlyphCircleButton("\uE893", 36, 15, "Next track", isAccent: false);
         nextBtn.Click += async (_, _) => await SafeSessionCallAsync(s => s.TrySkipNextAsync().AsTask());
 
         controls.Children.Add(prevBtn);
-        controls.Children.Add(_popupPlayPauseBtn);
+        controls.Children.Add(playBtn);
         controls.Children.Add(nextBtn);
         root.Children.Add(controls);
 
-        // Optional Spotify Web API (PKCE) quick action when user configures a Client ID in Settings
+        // Optional Spotify Web API (OAuth PKCE) button when configured
         if (!string.IsNullOrWhiteSpace(_config.Widgets.SpotifyClientId))
         {
             var spotifyBtn = new Button
             {
                 Content = _spotifyAuth.IsAuthenticated ? "♥ Like on Spotify" : "Connect Spotify Web API",
-                Margin = new Thickness(0, 12, 0, 0),
-                Padding = new Thickness(12, 6, 12, 6),
-                Background = ControlBgBrush,
-                BorderThickness = new Thickness(0),
-                Cursor = System.Windows.Input.Cursors.Hand
+                Margin = new Thickness(0, 12, 0, 0)
             };
-            spotifyBtn.SetResourceReference(Button.ForegroundProperty, "TooltipForegroundBrush");
+            spotifyBtn.SetResourceReference(FrameworkElement.StyleProperty, "GlassSecondaryButtonStyle");
             spotifyBtn.Click += async (_, _) =>
             {
                 if (!_spotifyAuth.IsAuthenticated)
@@ -613,9 +684,31 @@ public sealed class MediaWidget : IWidget
         return root;
     }
 
+    private void AnimateProgressThickness(double targetHeight)
+    {
+        if (_progressTrackBorder is null) return;
+        if (!GlassWindowHelper.AreAnimationsEnabled())
+        {
+            _progressTrackBorder.Height = targetHeight;
+            return;
+        }
+
+        _progressTrackBorder.BeginAnimation(
+            FrameworkElement.HeightProperty,
+            new DoubleAnimation(targetHeight, TimeSpan.FromMilliseconds(140))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            });
+    }
+
     public void OnPopupOpened()
     {
         _isPopupOpen = true;
+        if (_currentArt is not null && _currentBlurredArt is null)
+        {
+            _currentBlurredArt = GetOrRenderBlurredBackdrop(_currentArtKey, _currentArt);
+            Updated?.Invoke(this, EventArgs.Empty);
+        }
         UpdatePopupDetailsUi();
         UpdatePopupProgressUi();
         UpdatePopupTimerState();
@@ -630,22 +723,17 @@ public sealed class MediaWidget : IWidget
         _popupTitleText = null;
         _popupArtistText = null;
         _popupSourceText = null;
-        _popupPlayPauseBtn = null;
-        _popupProgressBar = null;
+        _popupPlayPauseGlyph = null;
+        _progressTrackBorder = null;
+        _progressFillBorder = null;
         _popupElapsedText = null;
         _popupDurationText = null;
     }
 
     private void UpdatePopupTimerState()
     {
-        if (_isPopupOpen && _isPlaying)
-        {
-            _popupProgressTimer.Start();
-        }
-        else
-        {
-            _popupProgressTimer.Stop();
-        }
+        if (_isPopupOpen && _isPlaying) _popupProgressTimer.Start();
+        else _popupProgressTimer.Stop();
     }
 
     private void UpdatePopupDetailsUi()
@@ -656,9 +744,9 @@ public sealed class MediaWidget : IWidget
         _popupArtistText.Text = _trackArtist;
         _popupSourceText.Text = string.IsNullOrWhiteSpace(_sourceApp) ? "Windows Media" : _sourceApp;
 
-        if (_popupPlayPauseBtn is not null)
+        if (_popupPlayPauseGlyph is not null)
         {
-            _popupPlayPauseBtn.Content = _isPlaying ? "⏸" : "▶";
+            _popupPlayPauseGlyph.Text = _isPlaying ? "\uE769" : "\uE768"; // Pause vs Play
         }
 
         if (_popupArtImage is not null && _popupFallbackGlyph is not null)
@@ -671,28 +759,27 @@ public sealed class MediaWidget : IWidget
 
     private void UpdatePopupProgressUi()
     {
-        if (_popupProgressBar is null || _popupElapsedText is null || _popupDurationText is null) return;
+        if (_progressFillBorder is null || _popupElapsedText is null || _popupDurationText is null) return;
 
         TimeSpan effectivePos = _position;
         if (_isPlaying && _lastTimelineUpdateUtc > DateTimeOffset.MinValue)
         {
             var delta = DateTimeOffset.UtcNow - _lastTimelineUpdateUtc;
-            if (delta > TimeSpan.Zero && delta < TimeSpan.FromHours(6))
-            {
-                effectivePos += delta;
-            }
+            if (delta > TimeSpan.Zero && delta < TimeSpan.FromHours(6)) effectivePos += delta;
         }
 
         if (_duration > TimeSpan.Zero)
         {
             if (effectivePos > _duration) effectivePos = _duration;
-            _popupProgressBar.Value = Math.Clamp((effectivePos.TotalSeconds / _duration.TotalSeconds) * 100.0, 0, 100);
+            _lastProgressRatio = Math.Clamp(effectivePos.TotalSeconds / _duration.TotalSeconds, 0, 1);
+            _progressFillBorder.Width = 288.0 * _lastProgressRatio;
             _popupElapsedText.Text = FormatDuration(effectivePos);
             _popupDurationText.Text = FormatDuration(_duration);
         }
         else
         {
-            _popupProgressBar.Value = 0;
+            _lastProgressRatio = 0;
+            _progressFillBorder.Width = 0;
             _popupElapsedText.Text = "0:00";
             _popupDurationText.Text = "0:00";
         }
@@ -703,10 +790,7 @@ public sealed class MediaWidget : IWidget
         try
         {
             var session = _currentSession ?? _sessionManager?.GetCurrentSession();
-            if (session is not null)
-            {
-                await action(session);
-            }
+            if (session is not null) await action(session);
         }
         catch (Exception ex)
         {
@@ -730,19 +814,22 @@ public sealed class MediaWidget : IWidget
         return System.IO.Path.GetFileNameWithoutExtension(appId);
     }
 
-    private static Button CreateTransportButton(string label, double width, double height)
+    private static Button CreateGlyphCircleButton(string glyph, double size, double fontSize, string name, bool isAccent)
     {
         var btn = new Button
         {
-            Content = label,
-            Width = width,
-            Height = height,
-            FontSize = 15,
-            Background = ControlBgBrush,
-            BorderThickness = new Thickness(0),
-            Cursor = System.Windows.Input.Cursors.Hand
+            Width = size,
+            Height = size,
+            Content = new TextBlock
+            {
+                Text = glyph,
+                FontFamily = (FontFamily)Application.Current.Resources["GlassIconFontFamily"],
+                FontSize = fontSize
+            }
         };
-        btn.SetResourceReference(Button.ForegroundProperty, "TooltipForegroundBrush");
+        System.Windows.Automation.AutomationProperties.SetName(btn, name);
+        btn.SetResourceReference(FrameworkElement.StyleProperty, "GlassCircleButtonStyle");
+        if (isAccent) btn.SetResourceReference(Button.BackgroundProperty, "AccentBrush");
         return btn;
     }
 
@@ -761,13 +848,8 @@ public sealed class MediaWidget : IWidget
         _popupProgressTimer.Stop();
         _eqTimer.Stop();
         _eqTimer.Tick -= OnEqualizerTick;
-        SetEqualizerRunning(false);
 
-        if (_sessionManager is not null)
-        {
-            _sessionManager.CurrentSessionChanged -= OnCurrentSessionChanged;
-        }
-
+        if (_sessionManager is not null) _sessionManager.CurrentSessionChanged -= OnCurrentSessionChanged;
         if (_currentSession is not null)
         {
             try
@@ -784,5 +866,6 @@ public sealed class MediaWidget : IWidget
 
         _spotifyAuth.Dispose();
         _albumArtCache.Clear();
+        _blurredBackdropCache.Clear();
     }
 }

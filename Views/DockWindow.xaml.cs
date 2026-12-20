@@ -26,9 +26,9 @@ namespace GlassDock.Views;
 
 public partial class DockWindow : Window
 {
-    private const double SideMarginDip = 44.0;
-    private const double TopHeadroomDip = 64.0;
-    private const double BottomShadowMarginDip = 24.0;
+    private const double SideMarginDip = 48.0;
+    private const double TopHeadroomDip = 72.0;
+    private const double BottomShadowMarginDip = 44.0;
     private const string InternalDragFormat = "GlassDock.PinnedApp";
     private const int QuickLauncherHotkeyId = 0x4744;
 
@@ -89,6 +89,19 @@ public partial class DockWindow : Window
         set => SetValue(DockOrientationProperty, value);
     }
 
+    public static readonly DependencyProperty UseUniformIconPlatesProperty =
+        DependencyProperty.Register(
+            nameof(UseUniformIconPlates),
+            typeof(bool),
+            typeof(DockWindow),
+            new PropertyMetadata(true));
+
+    public bool UseUniformIconPlates
+    {
+        get => (bool)GetValue(UseUniformIconPlatesProperty);
+        set => SetValue(UseUniformIconPlatesProperty, value);
+    }
+
     public DockWindow(
         DockConfig config,
         ConfigService configService,
@@ -116,9 +129,13 @@ public partial class DockWindow : Window
         InitializeComponent();
 
         IconSize = _config.Appearance.IconSize;
+        UseUniformIconPlates = _config.Appearance.UniformIconPlates;
         _animationController.Configure(_config.Appearance.IconSize, _config.Appearance.MagnificationScale);
         ApplyCornerRadius(_config.Appearance.CornerRadius);
         ApplyDockOrientation();
+#if DEBUG
+        StyleGalleryMenuItem.Visibility = Visibility.Visible;
+#endif
 
         PinnedAppsItemsControl.ItemsSource = PinnedItems;
         RunningAppsItemsControl.ItemsSource = RunningItems;
@@ -260,10 +277,7 @@ public partial class DockWindow : Window
 
     private void ApplyCornerRadius(double radius)
     {
-        var corner = new CornerRadius(radius);
-        DockPillBorder.CornerRadius = corner;
-        ShadowCasterBorder.CornerRadius = corner;
-        InnerHighlightBorder.CornerRadius = new CornerRadius(Math.Max(0, radius - 1.0));
+        DockPillBorder.CornerRadius = new CornerRadius(radius);
     }
 
     private void OnThemeChanged(object? sender, DockThemePalette palette)
@@ -282,28 +296,22 @@ public partial class DockWindow : Window
     {
         if (_isClosing) return;
 
-        DockDropShadow.Opacity = palette.ShadowOpacity;
         ToggleTransparencyMenuItem.Header = _config.Appearance.ReducedTransparency
             ? "Reduced Transparency (On)"
             : "Reduced Transparency (Off)";
 
-        bool wantAcrylic = !palette.UseReducedTransparency;
+        bool wantAcrylic = palette.EffectiveQuality == GlassQuality.High;
         bool acrylicEnabled = _backdropWindow.SetAcrylicEnabled(wantAcrylic, palette.AcrylicTintColor);
 
         if (wantAcrylic && !acrylicEnabled)
         {
-            Logger.Warn("Acrylic blur could not be activated; falling back to solid glass surface.");
-            // Override surface brush cleanly when runtime fallback triggers.
-            var fallbackColor = palette.IsDarkMode
-                ? Color.FromArgb(0xEB, 0x1E, 0x20, 0x26)
-                : Color.FromArgb(0xED, 0xF2, 0xF4, 0xF8);
-            var fallbackBrush = new SolidColorBrush(fallbackColor);
-            fallbackBrush.Freeze();
-            DockPillBorder.Background = fallbackBrush;
+            Logger.Warn("Acrylic blur could not be activated; falling back to Low quality solid glass.");
+            var fallback = ThemeService.BuildPalette(_config.Appearance, forceQuality: GlassQuality.Low);
+            DockPillBorder.TintOverrideBrush = fallback.GlassTintBrush;
         }
         else
         {
-            DockPillBorder.SetResourceReference(Border.BackgroundProperty, "DockSurfaceBrush");
+            DockPillBorder.TintOverrideBrush = null;
         }
 
         SyncBackdropToPill();
@@ -311,7 +319,6 @@ public partial class DockWindow : Window
 
     private void OnDockSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        UpdateShadowExclusionClip();
         PositionDockAndSyncBackdrop();
         _animationController.RefreshSlotCenters(DockContentPanel);
     }
@@ -432,35 +439,6 @@ public partial class DockWindow : Window
         }
     }
 
-    /// <summary>
-    /// Excludes the pill's interior from ShadowClipHost so the DropShadowEffect wraps
-    /// softly outside the 22px rounded glass without darkening the translucent interior.
-    /// </summary>
-    private void UpdateShadowExclusionClip()
-    {
-        double rootW = RootGrid.ActualWidth;
-        double rootH = RootGrid.ActualHeight;
-        double pillW = DockPillBorder.ActualWidth;
-        double pillH = DockPillBorder.ActualHeight;
-
-        if (rootW <= 0 || rootH <= 0 || pillW <= 0 || pillH <= 0)
-        {
-            return;
-        }
-
-        double radius = _config.Appearance.CornerRadius;
-        var outerRect = new RectangleGeometry(new Rect(0, 0, rootW, rootH));
-        var innerPill = new RectangleGeometry(
-            new Rect(SideMarginDip - 0.5, TopHeadroomDip - 0.5, pillW + 1.0, pillH + 1.0),
-            radius + 0.5,
-            radius + 0.5);
-
-        var combined = new CombinedGeometry(GeometryCombineMode.Exclude, outerRect, innerPill);
-        combined.Freeze();
-
-        ShadowClipHost.Clip = combined;
-    }
-
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         if (msg == NativeMethods.WM_WINDOWPOSCHANGED && !_isSyncingPosition && _backdropWindow.IsAcrylicActive && !_isAutoHidden)
@@ -511,6 +489,7 @@ public partial class DockWindow : Window
         if (_isClosing) return;
 
         IconSize = _config.Appearance.IconSize;
+        UseUniformIconPlates = _config.Appearance.UniformIconPlates;
         _animationController.Configure(_config.Appearance.IconSize, _config.Appearance.MagnificationScale);
         ApplyCornerRadius(_config.Appearance.CornerRadius);
 
@@ -528,15 +507,15 @@ public partial class DockWindow : Window
 
         if (isVertical)
         {
-            DockSeparatorBorder.Width = 36;
+            DockSeparatorBorder.Width = 38;
             DockSeparatorBorder.Height = 1;
-            DockSeparatorBorder.Margin = new Thickness(0, 8, 0, 8);
+            DockSeparatorBorder.Margin = new Thickness(0, 6, 0, 6);
         }
         else
         {
             DockSeparatorBorder.Width = 1;
-            DockSeparatorBorder.Height = 36;
-            DockSeparatorBorder.Margin = new Thickness(8, 0, 8, 4);
+            DockSeparatorBorder.Height = 38;
+            DockSeparatorBorder.Margin = new Thickness(6, 0, 6, 6);
         }
     }
 
@@ -625,17 +604,31 @@ public partial class DockWindow : Window
         var targetProp = isVertical ? TranslateTransform.XProperty : TranslateTransform.YProperty;
         if (isVertical) DockSlideTransform.Y = 0; else DockSlideTransform.X = 0;
 
+        if (!GlassWindowHelper.AreAnimationsEnabled())
+        {
+            DockSlideTransform.BeginAnimation(targetProp, null);
+            if (isVertical) DockSlideTransform.X = hide ? slideDistance : 0.0;
+            else DockSlideTransform.Y = hide ? slideDistance : 0.0;
+
+            if (!hide && _themeService.CurrentPalette.EffectiveQuality == GlassQuality.High)
+            {
+                _backdropWindow.SetAcrylicEnabled(true, _themeService.CurrentPalette.AcrylicTintColor);
+                SyncBackdropToPill();
+            }
+            return;
+        }
+
         var anim = new DoubleAnimation
         {
             To = hide ? slideDistance : 0.0,
-            Duration = TimeSpan.FromMilliseconds(200),
-            EasingFunction = new CubicEase { EasingMode = hide ? EasingMode.EaseIn : EasingMode.EaseOut }
+            Duration = TimeSpan.FromMilliseconds(hide ? 260 : 220),
+            EasingFunction = new CubicEase { EasingMode = hide ? EasingMode.EaseInOut : EasingMode.EaseOut }
         };
 
         anim.Completed += (_, _) =>
         {
             if (_isClosing) return;
-            if (!hide && !_themeService.CurrentPalette.UseReducedTransparency)
+            if (!hide && _themeService.CurrentPalette.EffectiveQuality == GlassQuality.High)
             {
                 _backdropWindow.SetAcrylicEnabled(true, _themeService.CurrentPalette.AcrylicTintColor);
                 SyncBackdropToPill();
@@ -643,6 +636,11 @@ public partial class DockWindow : Window
         };
 
         DockSlideTransform.BeginAnimation(targetProp, anim);
+    }
+
+    private void OnOpenStyleGalleryClick(object sender, RoutedEventArgs e)
+    {
+        (Application.Current as App)?.OpenStyleGallery();
     }
 
     private void OnOpenSettingsClick(object sender, RoutedEventArgs e)
@@ -736,12 +734,49 @@ public partial class DockWindow : Window
                 CenterToolTipAboveIcon(popupSize, targetSize, offset);
         }
 
-        if (slot.DataContext is not null && FindDescendantImage(slot) is { } img)
+        if (slot.DataContext is not null && FindDescendantByName(slot, "IconVisualHost") is UIElement host)
         {
-            var (scale, translate) = AttachMutableTransforms(img);
+            var (scale, translate) = AttachMutableTransforms(host);
             _animationController.RegisterSlot(slot.DataContext, slot, scale, translate);
             _animationController.RefreshSlotCenters(DockContentPanel);
         }
+    }
+
+    private void OnDockItemKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.Enter or Key.Space)
+        {
+            e.Handled = true;
+            if (sender is FrameworkElement { DataContext: DockItemModel item } anchor)
+            {
+                ActivateDockItem(anchor, item);
+            }
+        }
+    }
+
+    private void OnWidgetKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.Enter or Key.Space)
+        {
+            e.Handled = true;
+            if (sender is FrameworkElement { DataContext: DockWidgetSlot slot } anchor)
+            {
+                OpenWidgetSlotPopup(anchor, slot);
+            }
+        }
+    }
+
+    private static FrameworkElement? FindDescendantByName(DependencyObject parent, string name)
+    {
+        int count = VisualTreeHelper.GetChildrenCount(parent);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is FrameworkElement fe && fe.Name == name) return fe;
+            var nested = FindDescendantByName(child, name);
+            if (nested is not null) return nested;
+        }
+        return null;
     }
 
     private void OnDockItemUnloaded(object sender, RoutedEventArgs e)
@@ -868,6 +903,11 @@ public partial class DockWindow : Window
         }
 
         e.Handled = true;
+        OpenWidgetSlotPopup(anchor, slot);
+    }
+
+    private void OpenWidgetSlotPopup(FrameworkElement anchor, DockWidgetSlot slot)
+    {
         _animationController.TriggerBounce(slot);
 
         // Toggle closed if clicking the already-open widget
@@ -885,15 +925,32 @@ public partial class DockWindow : Window
         HasActiveWidgetPopup = true;
         slot.SafeNotifyPopupOpened();
 
-        var popup = new WidgetPopupWindow(slot.Id, slot.Title, content, () =>
+        WidgetPopupWindow? popup = null;
+        EventHandler syncDecoration = (_, _) =>
         {
-            slot.SafeNotifyPopupClosed();
-            if (ReferenceEquals(_activeWidgetPopup, null) || _activeWidgetPopup.OwnerWidgetId == slot.Id)
+            if (popup is not null)
             {
-                _activeWidgetPopup = null;
-                HasActiveWidgetPopup = false;
+                Dispatcher.BeginInvoke(() => popup.UpdateDecoration(slot.Widget.PopupTintBrush, slot.Widget.PopupBackdropImage));
             }
-        });
+        };
+        slot.Widget.Updated += syncDecoration;
+
+        popup = new WidgetPopupWindow(
+            slot.Id,
+            slot.Title,
+            content,
+            () =>
+            {
+                slot.Widget.Updated -= syncDecoration;
+                slot.SafeNotifyPopupClosed();
+                if (ReferenceEquals(_activeWidgetPopup, null) || _activeWidgetPopup.OwnerWidgetId == slot.Id)
+                {
+                    _activeWidgetPopup = null;
+                    HasActiveWidgetPopup = false;
+                }
+            },
+            slot.Widget.PopupTintBrush,
+            slot.Widget.PopupBackdropImage);
 
         _activeWidgetPopup = popup;
         popup.ShowAnchoredTo(anchor, _config.Behavior.Position);
@@ -998,25 +1055,30 @@ public partial class DockWindow : Window
 
         if (sender is FrameworkElement { DataContext: DockItemModel item } anchor)
         {
-            if (item.Kind == DockItemKind.SystemStack)
+            ActivateDockItem(anchor, item);
+        }
+    }
+
+    private void ActivateDockItem(FrameworkElement anchor, DockItemModel item)
+    {
+        if (item.Kind == DockItemKind.SystemStack)
+        {
+            _animationController.TriggerBounce(item);
+
+            if (item.Id == "system-downloads")
             {
-                _animationController.TriggerBounce(item);
-
-                if (item.Id == "system-downloads")
-                {
-                    OpenDownloadsStack(anchor, item.TargetPath);
-                    return;
-                }
-
-                RunningAppsService.LaunchItem(item);
+                OpenDownloadsStack(anchor, item.TargetPath);
                 return;
             }
 
-            bool launched = _runningAppsService.HandleDockItemClick(item);
-            if (launched)
-            {
-                _animationController.TriggerBounce(item);
-            }
+            RunningAppsService.LaunchItem(item);
+            return;
+        }
+
+        bool launched = _runningAppsService.HandleDockItemClick(item);
+        if (launched)
+        {
+            _animationController.TriggerBounce(item);
         }
     }
 

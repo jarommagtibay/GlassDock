@@ -1,0 +1,111 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:controls="clr-namespace:GlassDock.Views.Controls">
+
+    <BooleanToVisibilityConverter x:Key="GlassBoolToVis" />
+
+    <Style TargetType="{x:Type controls:GlassPanel}">
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="UseLayoutRounding" Value="True" />
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="VerticalContentAlignment" Value="Stretch" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type controls:GlassPanel}">
+                    <Grid x:Name="PART_SurfaceHost" Background="Transparent">
+
+                        <!-- Layer 8: Interior-clipped Dual Drop Shadow (Ambient 32px + Tight Contact 6px, GPU cached) -->
+                        <Grid x:Name="PART_ShadowClipHost"
+                              IsHitTestVisible="False"
+                              CacheMode="BitmapCache"
+                              Visibility="{TemplateBinding ShowShadow, Converter={StaticResource GlassBoolToVis}}">
+                            <!-- Ambient Soft Shadow: blur 32, offset Y 10 -->
+                            <Border CornerRadius="{TemplateBinding CornerRadius}"
+                                    Background="#FF000000">
+                                <Border.Effect>
+                                    <DropShadowEffect Color="Black"
+                                                      BlurRadius="32"
+                                                      ShadowDepth="10"
+                                                      Direction="270"
+                                                      Opacity="{DynamicResource GlassAmbientShadowOpacity}"
+                                                      RenderingBias="Performance" />
+                                </Border.Effect>
+                            </Border>
+
+                            <!-- Tight Contact Shadow: blur 6, offset Y 2, black 12% -->
+                            <Border CornerRadius="{TemplateBinding CornerRadius}"
+                                    Background="#FF000000">
+                                <Border.Effect>
+                                    <DropShadowEffect Color="Black"
+                                                      BlurRadius="6"
+                                                      ShadowDepth="2"
+                                                      Direction="270"
+                                                      Opacity="{DynamicResource GlassContactShadowOpacity}"
+                                                      RenderingBias="Performance" />
+                                </Border.Effect>
+                            </Border>
+                        </Grid>
+
+                        <!-- Cached static frosted-glass layers (2, 3, 4, 6, 7), clipped cleanly to rounded corners -->
+                        <Grid x:Name="PART_ContentClipHost" IsHitTestVisible="False" CacheMode="BitmapCache">
+                            <!-- Layer 2: Vertical Tint Gradient (or Solid High-Contrast / Low-Quality Fill) -->
+                            <Border x:Name="TintLayer"
+                                    CornerRadius="{TemplateBinding CornerRadius}"
+                                    Background="{DynamicResource GlassTintBrush}" />
+
+                            <!-- Optional per-widget tint override (e.g. Weather condition gradient / Sticky Note pastel) -->
+                            <Border x:Name="TintOverrideLayer"
+                                    CornerRadius="{TemplateBinding CornerRadius}"
+                                    Background="{TemplateBinding TintOverrideBrush}" />
+
+                            <!-- Optional heavily blurred album art backdrop (Media popup @ 35% opacity) -->
+                            <Image x:Name="BackdropImageLayer"
+                                   Source="{TemplateBinding BackdropImageSource}"
+                                   Opacity="{TemplateBinding BackdropImageOpacity}"
+                                   Stretch="UniformToFill" />
+
+                            <!-- Layer 3: Saturation Lift (accent 6% from bottom-left) -->
+                            <Border CornerRadius="{TemplateBinding CornerRadius}"
+                                    Background="{DynamicResource GlassSaturationLiftBrush}"
+                                    Opacity="{DynamicResource GlassEffectLayerOpacity}" />
+
+                            <!-- Layer 4: Frosted 64x64 Frozen Noise Texture (3.5% opacity) -->
+                            <Rectangle Fill="{x:Static controls:GlassPanel.NoiseTileBrush}"
+                                       Opacity="{DynamicResource GlassNoiseOpacity}" />
+
+                            <!-- Layer 7: Top Sheen (soft white-to-transparent covering top 35% at 10% opacity) -->
+                            <Grid VerticalAlignment="Top"
+                                  Opacity="{DynamicResource GlassEffectLayerOpacity}">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="35*" />
+                                    <RowDefinition Height="65*" />
+                                </Grid.RowDefinitions>
+                                <Border Grid.Row="0"
+                                        Background="{DynamicResource GlassTopSheenBrush}" />
+                            </Grid>
+
+                            <!-- Layer 6: Inner Glow (inset 1px white 8% border just inside specular edge) -->
+                            <Border Margin="1"
+                                    CornerRadius="{TemplateBinding InnerCornerRadius}"
+                                    BorderThickness="1"
+                                    BorderBrush="{DynamicResource GlassInnerGlowBrush}" />
+                        </Grid>
+
+                        <!-- Foreground Content (unclipped so rising 1.6x dock icons never clip and never invalidate glass cache) -->
+                        <ContentPresenter Margin="{TemplateBinding Padding}"
+                                          HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+
+                        <!-- Layer 5: Specular Edge (1px top-left to bottom-right gradient rim) -->
+                        <Border CornerRadius="{TemplateBinding CornerRadius}"
+                                BorderThickness="1"
+                                BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
+                                SnapsToDevicePixels="True"
+                                IsHitTestVisible="False" />
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+</ResourceDictionary>

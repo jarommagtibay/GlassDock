@@ -8,16 +8,14 @@ using GlassDock.Models;
 namespace GlassDock.Widgets.Clock;
 
 /// <summary>
-/// Clock & Calendar widget.
-/// Dock tile shows crisp live time + weekday (1s timer); popup shows live clock + month calendar with today highlighted.
+/// Clock & Calendar widget styled with GlassTheme tokens:
+/// 300px popup, 34pt light Big Number time, 32px month calendar cells,
+/// accent-filled Today circle with white text, and secondary-colored weekends.
 /// </summary>
 public sealed class ClockWidget : IWidget
 {
-    private static readonly SolidColorBrush AccentBrush = FreezeBrush(Color.FromRgb(0x3B, 0x82, 0xF6));
-    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Color.FromArgb(0xD8, 0x1F, 0x24, 0x30));
-    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Color.FromArgb(0x45, 0xFF, 0xFF, 0xFF));
-    private static readonly SolidColorBrush SubtleTextBrush = FreezeBrush(Color.FromArgb(0xB0, 0xFF, 0xFF, 0xFF));
-    private static readonly SolidColorBrush DayHoverBrush = FreezeBrush(Color.FromArgb(0x22, 0x80, 0x80, 0x80));
+    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Color.FromArgb(0xCC, 0x18, 0x1B, 0x24));
+    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
 
     private readonly DockConfig _config;
     private readonly DispatcherTimer _timer;
@@ -49,15 +47,15 @@ public sealed class ClockWidget : IWidget
         {
             FontSize = 9,
             FontWeight = FontWeights.SemiBold,
-            Foreground = AccentBrush,
             HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 5, 0, 0)
+            Margin = new Thickness(0, 4, 0, 0)
         };
+        _dockDayText.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
 
         _dockTimeText = new TextBlock
         {
             FontSize = 13.5,
-            FontWeight = FontWeights.Bold,
+            FontWeight = FontWeights.SemiBold,
             Foreground = Brushes.White,
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(0, 1, 0, 0)
@@ -98,37 +96,33 @@ public sealed class ClockWidget : IWidget
     {
         _displayedMonth = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
 
-        var root = new StackPanel { Width = 286 };
+        var root = new StackPanel { Width = 268 }; // 268 + 32 padding = 300px total popup width
 
-        // Live digital clock header
+        // 34pt Light Big Number time
         _popupTimeText = new TextBlock
         {
-            FontSize = 30,
-            FontWeight = FontWeights.SemiBold,
             HorizontalAlignment = HorizontalAlignment.Center
         };
-        _popupTimeText.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
+        _popupTimeText.SetResourceReference(FrameworkElement.StyleProperty, "GlassBigNumberTextStyle");
 
         _popupDateText = new TextBlock
         {
-            FontSize = 12.5,
-            Opacity = 0.72,
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(0, 2, 0, 14)
         };
-        _popupDateText.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
+        _popupDateText.SetResourceReference(FrameworkElement.StyleProperty, "GlassCaptionTextStyle");
 
         root.Children.Add(_popupTimeText);
         root.Children.Add(_popupDateText);
 
-        // Month navigation row
-        var navGrid = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+        // Month navigation row with Segoe Fluent Icons
+        var navGrid = new Grid { Margin = new Thickness(0, 0, 0, 10) };
         navGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         navGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         navGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         navGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var prevBtn = CreateNavButton("‹");
+        var prevBtn = CreateGlyphCircleButton("\uE76B", "Previous month");
         prevBtn.Click += (_, _) =>
         {
             _displayedMonth = _displayedMonth.AddMonths(-1);
@@ -137,22 +131,28 @@ public sealed class ClockWidget : IWidget
 
         _popupMonthHeader = new TextBlock
         {
-            FontSize = 13.5,
+            FontSize = 14,
             FontWeight = FontWeights.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center
         };
-        _popupMonthHeader.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
+        _popupMonthHeader.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
 
-        var todayBtn = CreateNavButton("Today");
-        todayBtn.Margin = new Thickness(0, 0, 4, 0);
+        var todayBtn = new Button
+        {
+            Content = "Today",
+            Padding = new Thickness(10, 4, 10, 4),
+            Margin = new Thickness(0, 0, 6, 0),
+            FontSize = 11.5
+        };
+        todayBtn.SetResourceReference(FrameworkElement.StyleProperty, "GlassSecondaryButtonStyle");
         todayBtn.Click += (_, _) =>
         {
             _displayedMonth = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
             RenderCalendar();
         };
 
-        var nextBtn = CreateNavButton("›");
+        var nextBtn = CreateGlyphCircleButton("\uE76C", "Next month");
         nextBtn.Click += (_, _) =>
         {
             _displayedMonth = _displayedMonth.AddMonths(1);
@@ -170,15 +170,16 @@ public sealed class ClockWidget : IWidget
         navGrid.Children.Add(nextBtn);
         root.Children.Add(navGrid);
 
-        // Weekday headers + 6-row calendar grid
+        // 7x7 Month calendar grid with 32px cells
         _calendarGrid = new Grid();
         for (int c = 0; c < 7; c++)
         {
             _calendarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         }
-        for (int r = 0; r < 7; r++)
+        _calendarGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(24) });
+        for (int r = 0; r < 6; r++)
         {
-            _calendarGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(30) });
+            _calendarGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(32) });
         }
 
         root.Children.Add(_calendarGrid);
@@ -209,11 +210,7 @@ public sealed class ClockWidget : IWidget
         if (_disposed) return;
 
         UpdateTimeDisplay(force: false);
-
-        if (_isPopupOpen)
-        {
-            UpdatePopupTime();
-        }
+        if (_isPopupOpen) UpdatePopupTime();
     }
 
     private void UpdateTimeDisplay(bool force)
@@ -238,7 +235,7 @@ public sealed class ClockWidget : IWidget
         if (_popupTimeText is null || _popupDateText is null) return;
 
         var now = DateTime.Now;
-        string fmt = _config.Widgets.Use24HourClock ? "HH:mm:ss" : "h:mm:ss tt";
+        string fmt = _config.Widgets.Use24HourClock ? "HH:mm" : "h:mm";
         _popupTimeText.Text = now.ToString(fmt, CultureInfo.CurrentCulture);
         _popupDateText.Text = now.ToString("dddd, MMMM d, yyyy", CultureInfo.CurrentCulture);
     }
@@ -258,11 +255,10 @@ public sealed class ClockWidget : IWidget
                 Text = dayHeaders[c],
                 FontSize = 11,
                 FontWeight = FontWeights.SemiBold,
-                Opacity = 0.55,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            hdr.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
+            hdr.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
             Grid.SetRow(hdr, 0);
             Grid.SetColumn(hdr, c);
             _calendarGrid.Children.Add(hdr);
@@ -270,7 +266,6 @@ public sealed class ClockWidget : IWidget
 
         DateTime today = DateTime.Today;
         int startCol = (int)_displayedMonth.DayOfWeek;
-        int daysInMonth = DateTime.DaysInMonth(_displayedMonth.Year, _displayedMonth.Month);
         DateTime gridStart = _displayedMonth.AddDays(-startCol);
 
         for (int idx = 0; idx < 42; idx++)
@@ -280,23 +275,27 @@ public sealed class ClockWidget : IWidget
             int col = idx % 7;
             bool isCurrentMonth = cellDate.Month == _displayedMonth.Month && cellDate.Year == _displayedMonth.Year;
             bool isToday = cellDate == today;
+            bool isWeekend = cellDate.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday;
 
             var cellBorder = new Border
             {
-                Width = 28,
-                Height = 28,
-                CornerRadius = new CornerRadius(14),
-                Background = isToday ? AccentBrush : Brushes.Transparent,
+                Width = 30,
+                Height = 30,
+                CornerRadius = new CornerRadius(15),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
 
+            if (isToday)
+            {
+                cellBorder.SetResourceReference(Border.BackgroundProperty, "AccentBrush");
+            }
+
             var label = new TextBlock
             {
                 Text = cellDate.Day.ToString(CultureInfo.InvariantCulture),
-                FontSize = 12,
-                FontWeight = isToday ? FontWeights.Bold : FontWeights.Normal,
-                Opacity = isToday ? 1.0 : (isCurrentMonth ? 0.92 : 0.32),
+                FontSize = 12.5,
+                FontWeight = isToday ? FontWeights.SemiBold : FontWeights.Normal,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -305,9 +304,17 @@ public sealed class ClockWidget : IWidget
             {
                 label.Foreground = Brushes.White;
             }
+            else if (!isCurrentMonth)
+            {
+                label.SetResourceReference(TextBlock.ForegroundProperty, "TextDisabledBrush");
+            }
+            else if (isWeekend)
+            {
+                label.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+            }
             else
             {
-                label.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
+                label.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
             }
 
             cellBorder.Child = label;
@@ -315,24 +322,23 @@ public sealed class ClockWidget : IWidget
             Grid.SetColumn(cellBorder, col);
             _calendarGrid.Children.Add(cellBorder);
         }
-
-        _ = daysInMonth;
     }
 
-    private static Button CreateNavButton(string text)
+    private static Button CreateGlyphCircleButton(string glyph, string name)
     {
         var btn = new Button
         {
-            Content = text,
-            MinWidth = 26,
-            Height = 24,
-            Padding = new Thickness(7, 0, 7, 0),
-            Background = DayHoverBrush,
-            BorderThickness = new Thickness(0),
-            FontSize = 11.5,
-            Cursor = System.Windows.Input.Cursors.Hand
+            Width = 28,
+            Height = 28,
+            Content = new TextBlock
+            {
+                Text = glyph,
+                FontFamily = (FontFamily)Application.Current.Resources["GlassIconFontFamily"],
+                FontSize = 12
+            }
         };
-        btn.SetResourceReference(Button.ForegroundProperty, "TooltipForegroundBrush");
+        System.Windows.Automation.AutomationProperties.SetName(btn, name);
+        btn.SetResourceReference(FrameworkElement.StyleProperty, "GlassCircleButtonStyle");
         return btn;
     }
 

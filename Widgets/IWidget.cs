@@ -22,6 +22,18 @@ public interface IWidget : IDisposable
     UIElement? CreateDockVisual() => null;
 
     /// <summary>
+    /// Optional subtle tint gradient brush applied over the widget popup's GlassPanel
+    /// (e.g. Weather condition gradient or Sticky Notes pastel tint).
+    /// </summary>
+    Brush? PopupTintBrush => null;
+
+    /// <summary>
+    /// Optional cached heavily-blurred backdrop image applied at 35% opacity behind the popup's GlassPanel
+    /// (e.g. Media widget album-art color wash).
+    /// </summary>
+    ImageSource? PopupBackdropImage => null;
+
+    /// <summary>
     /// Raised when GlanceText, Icon, or dock tile state updates.
     /// </summary>
     event EventHandler? Updated;

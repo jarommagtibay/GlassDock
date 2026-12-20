@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:models="clr-namespace:GlassDock.Models"
         xmlns:services="clr-namespace:GlassDock.Services"
+        xmlns:controls="clr-namespace:GlassDock.Views.Controls"
         Title="GlassDock"
         WindowStyle="None"
         AllowsTransparency="True"
@@ -17,13 +18,17 @@
         FontFamily="{StaticResource GlassFontFamily}">
 
     <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="DockBoolToVis" />
+
         <!-- Reusable template for pinned, running & system dock icons -->
         <DataTemplate x:Key="DockIconTemplate" DataType="{x:Type models:DockItemModel}">
-            <Grid Margin="2,0"
+            <Grid Margin="3,0"
                   Background="Transparent"
                   Cursor="Hand"
                   AllowDrop="True"
-                  ToolTipService.InitialShowDelay="120"
+                  Focusable="True"
+                  AutomationProperties.Name="{Binding Name}"
+                  ToolTipService.InitialShowDelay="350"
                   ToolTipService.BetweenShowDelay="0"
                   ToolTipService.ShowDuration="60000"
                   Loaded="OnDockItemLoaded"
@@ -32,6 +37,7 @@
                   MouseMove="OnDockItemMouseMove"
                   MouseLeftButtonUp="OnDockItemLeftClick"
                   MouseRightButtonUp="OnDockItemRightClick"
+                  KeyDown="OnDockItemKeyDown"
                   DragOver="OnDockItemDragOver"
                   Drop="OnDockItemDrop">
                 <Grid.ToolTip>
@@ -40,27 +46,58 @@
                              Content="{Binding Name}" />
                 </Grid.ToolTip>
 
-                <!-- 48px icon with pure GPU RenderTransforms attached mutably in code-behind -->
-                <Image x:Name="IconImage"
-                       Source="{Binding Icon}"
-                       Width="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
-                       Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
-                       HorizontalAlignment="Center"
-                       VerticalAlignment="Top"
-                       Margin="5,1,5,9"
-                       Stretch="Uniform"
-                       RenderOptions.BitmapScalingMode="HighQuality"
-                       RenderTransformOrigin="0.5,1.0" />
+                <!-- Icon container (scales upward cleanly from dock baseline via GPU RenderTransform) -->
+                <Grid x:Name="IconVisualHost"
+                      Width="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                      Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                      HorizontalAlignment="Center"
+                      VerticalAlignment="Top"
+                      Margin="0,0,0,8"
+                      RenderTransformOrigin="0.5,1.0">
 
-                <!-- Running app indicator dot (active starting in Stage 3) -->
-                <Ellipse Width="4"
-                         Height="4"
-                         HorizontalAlignment="Center"
-                         VerticalAlignment="Bottom"
-                         Margin="0,0,0,1"
-                         Fill="{DynamicResource RunningDotBrush}">
-                    <Ellipse.Style>
-                        <Style TargetType="{x:Type Ellipse}">
+                    <!-- Optional Uniform Glass Icon Plate (12px radius, white 10% fill, 1px white 18% edge) -->
+                    <Border CornerRadius="{StaticResource RadiusIconPlate}"
+                            Background="{DynamicResource IconPlateFillBrush}"
+                            BorderBrush="{DynamicResource IconPlateBorderBrush}"
+                            BorderThickness="1"
+                            Visibility="{Binding UseUniformIconPlates, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource DockBoolToVis}}"
+                            IsHitTestVisible="False" />
+
+                    <Image x:Name="IconImage"
+                           Source="{Binding Icon}"
+                           Margin="5"
+                           Stretch="Uniform"
+                           RenderOptions.BitmapScalingMode="HighQuality" />
+
+                    <!-- 16px red notification count badge (top-right) -->
+                    <Border MinWidth="16"
+                            Height="16"
+                            CornerRadius="8"
+                            Padding="4,0"
+                            Background="{StaticResource DangerBrush}"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Top"
+                            Margin="0,-3,-3,0"
+                            Visibility="{Binding HasBadge, Converter={StaticResource DockBoolToVis}}"
+                            IsHitTestVisible="False">
+                        <TextBlock Text="{Binding BadgeCount}"
+                                   FontSize="10"
+                                   FontWeight="Bold"
+                                   Foreground="#FFFFFFFF"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                    </Border>
+                </Grid>
+
+                <!-- 4px glowing running indicator dot centered 4px under icon (zero-shader soft radial glow) -->
+                <Grid Width="14"
+                      Height="10"
+                      HorizontalAlignment="Center"
+                      VerticalAlignment="Bottom"
+                      Margin="0,0,0,-3"
+                      IsHitTestVisible="False">
+                    <Grid.Style>
+                        <Style TargetType="{x:Type Grid}">
                             <Setter Property="Opacity" Value="0" />
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding IsRunning}" Value="True">
@@ -68,21 +105,38 @@
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>
-                    </Ellipse.Style>
-                </Ellipse>
+                    </Grid.Style>
+                    <Ellipse Width="12" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Ellipse.Fill>
+                            <RadialGradientBrush>
+                                <GradientStop Color="#66FFFFFF" Offset="0" />
+                                <GradientStop Color="#00FFFFFF" Offset="1" />
+                            </RadialGradientBrush>
+                        </Ellipse.Fill>
+                    </Ellipse>
+                    <Ellipse Width="4"
+                             Height="4"
+                             HorizontalAlignment="Center"
+                             VerticalAlignment="Center"
+                             Fill="{DynamicResource RunningDotBrush}" />
+                </Grid>
             </Grid>
         </DataTemplate>
+
         <!-- Reusable template for lazy-loaded dock widgets -->
         <DataTemplate x:Key="DockWidgetTemplate" DataType="{x:Type services:DockWidgetSlot}">
-            <Grid Margin="2,0"
+            <Grid Margin="3,0"
                   Background="Transparent"
                   Cursor="Hand"
-                  ToolTipService.InitialShowDelay="120"
+                  Focusable="True"
+                  AutomationProperties.Name="{Binding Title}"
+                  ToolTipService.InitialShowDelay="350"
                   ToolTipService.BetweenShowDelay="0"
                   ToolTipService.ShowDuration="60000"
                   Loaded="OnWidgetItemLoaded"
                   Unloaded="OnWidgetItemUnloaded"
-                  MouseLeftButtonUp="OnWidgetLeftClick">
+                  MouseLeftButtonUp="OnWidgetLeftClick"
+                  KeyDown="OnWidgetKeyDown">
                 <Grid.ToolTip>
                     <ToolTip Style="{StaticResource GlassToolTipStyle}"
                              Placement="Custom"
@@ -94,7 +148,7 @@
                          Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
                          HorizontalAlignment="Center"
                          VerticalAlignment="Top"
-                         Margin="5,1,5,9"
+                         Margin="0,0,0,8"
                          Stretch="Uniform"
                          RenderTransformOrigin="0.5,1.0">
                     <ContentPresenter Content="{Binding DockVisual}" />
@@ -104,49 +158,26 @@
     </Window.Resources>
 
     <!--
-        Outer padding around the glass pill:
-        Left/Right = 44 DIP, Top = 64 DIP (headroom for 1.6x magnification & launch bounce),
-        Bottom = 24 DIP (room for soft drop shadow without clipping).
+        Transparent outer padding around the GlassPanel:
+        Left/Right = 48 DIP, Top = 72 DIP (headroom for 1.6x rising icons + 24px launch bounce),
+        Bottom = 44 DIP (room for 32px ambient shadow + 10px Y offset without clipping).
     -->
     <Grid x:Name="RootGrid" Background="Transparent">
         <Grid.RenderTransform>
             <TranslateTransform x:Name="DockSlideTransform" X="0" Y="0" />
         </Grid.RenderTransform>
 
-        <!-- Clipped-interior soft drop shadow layer (cached on GPU; 0% idle CPU; never clouds the acrylic glass) -->
-        <Grid x:Name="ShadowClipHost"
-              IsHitTestVisible="False"
-              CacheMode="BitmapCache">
-            <Border x:Name="ShadowCasterBorder"
-                    Margin="44,64,44,24"
-                    CornerRadius="22"
-                    Background="#FF000000">
-                <Border.Effect>
-                    <DropShadowEffect x:Name="DockDropShadow"
-                                      Color="Black"
-                                      BlurRadius="26"
-                                      ShadowDepth="6"
-                                      Direction="270"
-                                      Opacity="0.34"
-                                      RenderingBias="Performance" />
-                </Border.Effect>
-            </Border>
-        </Grid>
-
-        <!-- Main floating rounded glass pill -->
-        <Border x:Name="DockPillBorder"
-                Margin="44,64,44,24"
-                CornerRadius="22"
-                BorderThickness="1"
-                BorderBrush="{DynamicResource DockBorderBrush}"
-                Background="{DynamicResource DockSurfaceBrush}"
-                SnapsToDevicePixels="True"
-                AllowDrop="True"
-                DragOver="OnDockPillDragOver"
-                Drop="OnDockPillDrop"
-                MouseMove="OnDockPointerMove"
-                MouseLeave="OnDockPointerLeave">
-            <Border.ContextMenu>
+        <!-- Main floating liquid-glass dock bar (8-layer GlassPanel, 24px radius, 10px inner padding) -->
+        <controls:GlassPanel x:Name="DockPillBorder"
+                             Margin="48,72,48,44"
+                             CornerRadius="{StaticResource RadiusDock}"
+                             Padding="10,10,10,6"
+                             AllowDrop="True"
+                             DragOver="OnDockPillDragOver"
+                             Drop="OnDockPillDrop"
+                             MouseMove="OnDockPointerMove"
+                             MouseLeave="OnDockPointerLeave">
+            <controls:GlassPanel.ContextMenu>
                 <ContextMenu Style="{StaticResource GlassContextMenuStyle}">
                     <MenuItem Header="Settings..."
                               Style="{StaticResource GlassMenuItemStyle}"
@@ -154,6 +185,11 @@
                     <MenuItem Header="Quick Launcher (Alt+Space)"
                               Style="{StaticResource GlassMenuItemStyle}"
                               Click="OnOpenQuickLauncherClick" />
+                    <MenuItem x:Name="StyleGalleryMenuItem"
+                              Header="Style Gallery (Preview)"
+                              Style="{StaticResource GlassMenuItemStyle}"
+                              Visibility="Collapsed"
+                              Click="OnOpenStyleGalleryClick" />
                     <MenuItem x:Name="ToggleAutoHideMenuItem"
                               Header="Auto-Hide Dock"
                               Style="{StaticResource GlassMenuItemStyle}"
@@ -177,74 +213,64 @@
                               Style="{StaticResource GlassMenuItemStyle}"
                               Click="OnExitClick" />
                 </ContextMenu>
-            </Border.ContextMenu>
+            </controls:GlassPanel.ContextMenu>
 
-            <Grid>
-                <!-- Subtle specular top glass rim highlight -->
-                <Border x:Name="InnerHighlightBorder"
-                        CornerRadius="21"
-                        BorderThickness="0,1,0,0"
-                        BorderBrush="{DynamicResource DockTopHighlightBrush}"
+            <!-- Dock content: Pinned Apps | Running Apps | Separator | Widgets | System Stacks -->
+            <StackPanel x:Name="DockContentPanel"
+                        Orientation="{Binding DockOrientation, RelativeSource={RelativeSource AncestorType=Window}}"
+                        VerticalAlignment="Center">
+
+                <!-- Pinned Apps -->
+                <ItemsControl x:Name="PinnedAppsItemsControl"
+                              ItemTemplate="{StaticResource DockIconTemplate}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="{Binding DockOrientation, RelativeSource={RelativeSource AncestorType=Window}}" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                </ItemsControl>
+
+                <!-- Unpinned Running Apps -->
+                <ItemsControl x:Name="RunningAppsItemsControl"
+                              ItemTemplate="{StaticResource DockIconTemplate}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="{Binding DockOrientation, RelativeSource={RelativeSource AncestorType=Window}}" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                </ItemsControl>
+
+                <!-- 1px vertical separator, white 22%, 60% of dock height, 6px margin each side -->
+                <Border x:Name="DockSeparatorBorder"
+                        Width="1"
+                        Height="38"
+                        CornerRadius="0.5"
+                        Margin="6,0,6,6"
+                        VerticalAlignment="Center"
+                        HorizontalAlignment="Center"
+                        Background="{DynamicResource SeparatorBrush}"
                         IsHitTestVisible="False" />
 
-                <!-- Dock content: Pinned Apps | Separator | Widgets | System Stacks (Downloads, Recycle Bin) -->
-                <StackPanel x:Name="DockContentPanel"
-                            Orientation="{Binding DockOrientation, RelativeSource={RelativeSource AncestorType=Window}}"
-                            VerticalAlignment="Center"
-                            Margin="14,9,14,5">
+                <!-- Modular lazy-loaded widgets -->
+                <ItemsControl x:Name="WidgetsItemsControl"
+                              ItemTemplate="{StaticResource DockWidgetTemplate}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="{Binding DockOrientation, RelativeSource={RelativeSource AncestorType=Window}}" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                </ItemsControl>
 
-                    <!-- Pinned Apps -->
-                    <ItemsControl x:Name="PinnedAppsItemsControl"
-                                  ItemTemplate="{StaticResource DockIconTemplate}">
-                        <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate>
-                                <StackPanel Orientation="{Binding DockOrientation, RelativeSource={RelativeSource AncestorType=Window}}" />
-                            </ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-                    </ItemsControl>
-
-                    <!-- Unpinned Running Apps (dynamically tracked via EnumWindows + WinEventHook) -->
-                    <ItemsControl x:Name="RunningAppsItemsControl"
-                                  ItemTemplate="{StaticResource DockIconTemplate}">
-                        <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate>
-                                <StackPanel Orientation="{Binding DockOrientation, RelativeSource={RelativeSource AncestorType=Window}}" />
-                            </ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-                    </ItemsControl>
-
-                    <!-- Translucent separator between apps and widgets/stacks area -->
-                    <Border x:Name="DockSeparatorBorder"
-                            Width="1"
-                            Height="36"
-                            CornerRadius="0.5"
-                            Margin="8,0,8,4"
-                            VerticalAlignment="Center"
-                            HorizontalAlignment="Center"
-                            Background="{DynamicResource SeparatorBrush}"
-                            IsHitTestVisible="False" />
-
-                    <!-- Modular lazy-loaded widgets (Clock, Media, Quick Settings, Weather, Notes, etc.) -->
-                    <ItemsControl x:Name="WidgetsItemsControl"
-                                  ItemTemplate="{StaticResource DockWidgetTemplate}">
-                        <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate>
-                                <StackPanel Orientation="{Binding DockOrientation, RelativeSource={RelativeSource AncestorType=Window}}" />
-                            </ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-                    </ItemsControl>
-
-                    <!-- Far-right system stacks (Downloads & Recycle Bin) -->
-                    <ItemsControl x:Name="SystemItemsControl"
-                                  ItemTemplate="{StaticResource DockIconTemplate}">
-                        <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate>
-                                <StackPanel Orientation="{Binding DockOrientation, RelativeSource={RelativeSource AncestorType=Window}}" />
-                            </ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-                    </ItemsControl>
-                </StackPanel>
-            </Grid>
-        </Border>
+                <!-- Far-right system stacks (Downloads & Recycle Bin) -->
+                <ItemsControl x:Name="SystemItemsControl"
+                              ItemTemplate="{StaticResource DockIconTemplate}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="{Binding DockOrientation, RelativeSource={RelativeSource AncestorType=Window}}" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                </ItemsControl>
+            </StackPanel>
+        </controls:GlassPanel>
     </Grid>
 </Window>

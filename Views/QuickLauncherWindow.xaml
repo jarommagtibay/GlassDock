@@ -1,6 +1,7 @@
 <Window x:Class="GlassDock.Views.QuickLauncherWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:GlassDock.Views.Controls"
         Title="GlassDock Quick Launcher"
         WindowStyle="None"
         AllowsTransparency="True"
@@ -10,106 +11,106 @@
         ResizeMode="NoResize"
         WindowStartupLocation="CenterScreen"
         SizeToContent="Height"
-        Width="600"
+        Width="712"
         SnapsToDevicePixels="True"
         UseLayoutRounding="True"
         FontFamily="{StaticResource GlassFontFamily}">
 
-    <Grid Margin="18">
-        <Border CornerRadius="20"
-                BorderThickness="1"
-                BorderBrush="{DynamicResource DockBorderBrush}"
-                Background="{DynamicResource TooltipBackgroundBrush}"
-                Padding="16,14">
-            <Border.Effect>
-                <DropShadowEffect Color="Black"
-                                  BlurRadius="32"
-                                  ShadowDepth="10"
-                                  Direction="270"
-                                  Opacity="0.42"
-                                  RenderingBias="Performance" />
-            </Border.Effect>
+    <!-- 36px left/right + 28px top + 44px bottom transparent shadow padding around the 640px glass bar -->
+    <Grid Margin="36,28,36,44" Background="Transparent">
+        <StackPanel Width="640">
 
-            <StackPanel>
-                <!-- Spotlight-style search input row -->
-                <Grid>
+            <!-- 640px wide, 56px tall, 28px radius Spotlight-style Liquid Glass search bar -->
+            <controls:GlassPanel Height="56"
+                                 CornerRadius="{StaticResource RadiusLauncher}"
+                                 Padding="20,0">
+                <Grid VerticalAlignment="Center">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
-                    <TextBlock Text="🔍"
-                               FontSize="18"
-                               Opacity="0.7"
+                    <TextBlock Text="&#xE721;"
+                               FontFamily="{StaticResource GlassIconFontFamily}"
+                               FontSize="20"
                                VerticalAlignment="Center"
-                               Margin="2,0,12,0"
-                               Foreground="{DynamicResource TooltipForegroundBrush}" />
+                               Margin="0,0,14,0"
+                               Foreground="{DynamicResource TextSecondaryBrush}" />
 
                     <TextBox x:Name="SearchBox"
                              Grid.Column="1"
-                             FontSize="18"
-                             FontWeight="Medium"
+                             FontFamily="{StaticResource GlassDisplayFontFamily}"
+                             FontSize="20"
+                             FontWeight="Normal"
                              Background="Transparent"
                              BorderThickness="0"
                              VerticalContentAlignment="Center"
-                             Foreground="{DynamicResource TooltipForegroundBrush}"
-                             CaretBrush="{DynamicResource TooltipForegroundBrush}"
+                             AutomationProperties.Name="Quick Launcher Search"
+                             Foreground="{DynamicResource TextPrimaryBrush}"
+                             CaretBrush="{DynamicResource AccentBrush}"
                              TextChanged="OnSearchTextChanged"
                              PreviewKeyDown="OnSearchKeyDown" />
 
                     <TextBlock x:Name="PlaceholderText"
                                Grid.Column="1"
-                               Text="Search apps, files, or type math (e.g. 24 * 16)..."
-                               FontSize="16"
-                               Opacity="0.42"
+                               Text="Search apps, files, or type math..."
+                               FontFamily="{StaticResource GlassDisplayFontFamily}"
+                               FontSize="19"
                                VerticalAlignment="Center"
                                IsHitTestVisible="False"
-                               Foreground="{DynamicResource TooltipForegroundBrush}" />
+                               Foreground="{DynamicResource TextDisabledBrush}" />
 
                     <Border Grid.Column="2"
-                            Background="#24808080"
-                            CornerRadius="6"
-                            Padding="7,3"
+                            Background="{DynamicResource GlassSubtleFillBrush}"
+                            BorderBrush="{DynamicResource IconPlateBorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="8"
+                            Padding="8,4"
                             VerticalAlignment="Center">
                         <TextBlock Text="Alt+Space"
-                                   FontSize="10.5"
-                                   Opacity="0.68"
-                                   Foreground="{DynamicResource TooltipForegroundBrush}" />
+                                   FontSize="11"
+                                   Foreground="{DynamicResource TextSecondaryBrush}" />
                     </Border>
                 </Grid>
+            </controls:GlassPanel>
 
-                <!-- Results list -->
+            <!-- Results list below in matching Liquid Glass (selected row highlighted with accent-tinted pill) -->
+            <controls:GlassPanel x:Name="ResultsGlassPanel"
+                                 Margin="0,12,0,0"
+                                 CornerRadius="{StaticResource RadiusPopup}"
+                                 Padding="8"
+                                 Visibility="Collapsed">
                 <ListBox x:Name="ResultsList"
-                         Margin="0,12,0,0"
                          MaxHeight="340"
                          Background="Transparent"
                          BorderThickness="0"
-                         Visibility="Collapsed"
+                         AutomationProperties.Name="Search Results"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          MouseDoubleClick="OnResultDoubleClick"
                          PreviewMouseLeftButtonUp="OnResultClick">
                     <ListBox.ItemContainerStyle>
                         <Style TargetType="{x:Type ListBoxItem}">
+                            <Setter Property="MinHeight" Value="44" />
                             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                            <Setter Property="Padding" Value="10,7" />
-                            <Setter Property="Margin" Value="0,1" />
+                            <Setter Property="Padding" Value="12,7" />
+                            <Setter Property="Margin" Value="0,2" />
                             <Setter Property="Background" Value="Transparent" />
                             <Setter Property="Template">
                                 <Setter.Value>
                                     <ControlTemplate TargetType="{x:Type ListBoxItem}">
                                         <Border x:Name="RowBorder"
                                                 Background="{TemplateBinding Background}"
-                                                CornerRadius="10"
+                                                CornerRadius="12"
                                                 Padding="{TemplateBinding Padding}">
-                                            <ContentPresenter />
+                                            <ContentPresenter VerticalAlignment="Center" />
                                         </Border>
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsSelected" Value="True">
-                                                <Setter TargetName="RowBorder" Property="Background" Value="#383B82F6" />
+                                                <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource AccentSubtleBrush}" />
                                             </Trigger>
                                             <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="RowBorder" Property="Background" Value="#24808080" />
+                                                <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource GlassHoverFillBrush}" />
                                             </Trigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
@@ -122,41 +123,39 @@
                         <DataTemplate>
                             <Grid>
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="34" />
+                                    <ColumnDefinition Width="36" />
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
 
                                 <Image Source="{Binding Icon}"
-                                       Width="24"
-                                       Height="24"
+                                       Width="26"
+                                       Height="26"
                                        VerticalAlignment="Center"
                                        RenderOptions.BitmapScalingMode="HighQuality" />
 
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="4,0,8,0">
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="4,0,10,0">
                                     <TextBlock Text="{Binding Title}"
                                                FontSize="13.5"
                                                FontWeight="SemiBold"
                                                TextTrimming="CharacterEllipsis"
-                                               Foreground="{DynamicResource TooltipForegroundBrush}" />
+                                               Foreground="{DynamicResource TextPrimaryBrush}" />
                                     <TextBlock Text="{Binding Subtitle}"
                                                FontSize="11"
-                                               Opacity="0.6"
                                                TextTrimming="CharacterEllipsis"
-                                               Foreground="{DynamicResource TooltipForegroundBrush}" />
+                                               Foreground="{DynamicResource TextSecondaryBrush}" />
                                 </StackPanel>
 
                                 <TextBlock Grid.Column="2"
                                            Text="{Binding Category}"
-                                           FontSize="10.5"
-                                           Opacity="0.52"
+                                           FontSize="11"
                                            VerticalAlignment="Center"
-                                           Foreground="{DynamicResource TooltipForegroundBrush}" />
+                                           Foreground="{DynamicResource TextSecondaryBrush}" />
                             </Grid>
                         </DataTemplate>
                     </ListBox.ItemTemplate>
                 </ListBox>
-            </StackPanel>
-        </Border>
+            </controls:GlassPanel>
+        </StackPanel>
     </Grid>
 </Window>
