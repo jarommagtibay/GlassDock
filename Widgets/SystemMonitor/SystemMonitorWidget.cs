@@ -20,8 +20,8 @@ public sealed class SystemMonitorWidget : IWidget
     private const double GraphWidth = 262.0;
     private const double GraphHeight = 38.0;
 
-    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Color.FromArgb(0xCC, 0x16, 0x22, 0x30));
-    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
+    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Colors.Transparent);
+    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Colors.Transparent);
     private static readonly Color CpuColor = Color.FromRgb(0x0A, 0x84, 0xFF);
     private static readonly Color RamColor = Color.FromRgb(0xBF, 0x5A, 0xF2);
     private static readonly Color NetColor = Color.FromRgb(0x30, 0xD1, 0x58);

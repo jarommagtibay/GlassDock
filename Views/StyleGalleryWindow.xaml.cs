@@ -32,42 +32,69 @@ public partial class StyleGalleryWindow : Window
         SizeChanged += (_, _) => { if (IsLoaded) RefreshWallpaperRefraction(); };
     }
 
-    public void ApplyGalleryMode(bool isDark)
+    public void ApplyGalleryMode(bool isDark) => ApplyGalleryWallpaper(isDark ? "Dark" : "Bright");
+
+    public void ApplyGalleryWallpaper(string mode)
     {
+        bool isDark = mode is "Dark" or "Colorful";
         _isDarkMode = isDark;
 
+        var primary = (Style)Application.Current.Resources["GlassPrimaryButtonStyle"];
+        var secondary = (Style)Application.Current.Resources["GlassSecondaryButtonStyle"];
+        DarkModeBtn.Style = mode == "Dark" ? primary : secondary;
+        LightModeBtn.Style = mode == "Bright" ? primary : secondary;
+        ColorfulModeBtn.Style = mode == "Colorful" ? primary : secondary;
+        GrayModeBtn.Style = mode == "Gray" ? primary : secondary;
+
         Color wallpaperSample;
-        if (isDark)
+        if (mode == "Gray")
         {
-            // Deep twilight aurora dark wallpaper
+            // Pure neutral #808080 gray wallpaper for color-neutrality check (R=G=B)
+            WallpaperBase.Background = new SolidColorBrush(Color.FromRgb(0x80, 0x80, 0x80));
+            Orb1.Fill = Brushes.Transparent;
+            Orb2.Fill = Brushes.Transparent;
+            Orb3.Fill = Brushes.Transparent;
+            wallpaperSample = Color.FromRgb(0x80, 0x80, 0x80);
+            ModeSubtitleText.Text = " · Neutral Gray (#808080) Check";
+        }
+        else if (mode == "Colorful")
+        {
             WallpaperBase.Background = new LinearGradientBrush(
-                Color.FromRgb(0x0B, 0x10, 0x22),
-                Color.FromRgb(0x16, 0x0E, 0x29),
+                Color.FromRgb(0xFF, 0x5E, 0x62),
+                Color.FromRgb(0x2B, 0x58, 0x76),
                 new Point(0, 0),
                 new Point(1, 1));
-            Orb1.Fill = CreateRadial(Color.FromRgb(0x25, 0x63, 0xEB));
-            Orb2.Fill = CreateRadial(Color.FromRgb(0x93, 0x33, 0xEA));
-            Orb3.Fill = CreateRadial(Color.FromRgb(0x0D, 0x94, 0x88));
-            wallpaperSample = Color.FromRgb(0x14, 0x24, 0x38);
-            ModeSubtitleText.Text = " · Dark Liquid Glass on Dark Wallpaper";
-            DarkModeBtn.Style = (Style)Application.Current.Resources["GlassPrimaryButtonStyle"];
-            LightModeBtn.Style = (Style)Application.Current.Resources["GlassSecondaryButtonStyle"];
+            Orb1.Fill = CreateRadial(Color.FromRgb(0xFF, 0xC3, 0x00));
+            Orb2.Fill = CreateRadial(Color.FromRgb(0x00, 0xD2, 0xFF));
+            Orb3.Fill = CreateRadial(Color.FromRgb(0x30, 0xD1, 0x58));
+            wallpaperSample = Color.FromRgb(0x60, 0x80, 0x68);
+            ModeSubtitleText.Text = " · Colorful Wallpaper";
+        }
+        else if (isDark)
+        {
+            WallpaperBase.Background = new LinearGradientBrush(
+                Color.FromRgb(0x12, 0x12, 0x12),
+                Color.FromRgb(0x1E, 0x1E, 0x1E),
+                new Point(0, 0),
+                new Point(1, 1));
+            Orb1.Fill = CreateRadial(Color.FromRgb(0x40, 0x40, 0x40));
+            Orb2.Fill = CreateRadial(Color.FromRgb(0x2E, 0x2E, 0x2E));
+            Orb3.Fill = CreateRadial(Color.FromRgb(0x36, 0x36, 0x36));
+            wallpaperSample = Color.FromRgb(0x1C, 0x1C, 0x1C);
+            ModeSubtitleText.Text = " · Dark Neutral Glass on Dark Wallpaper";
         }
         else
         {
-            // Bright airy coastal sky & pastel light wallpaper
             WallpaperBase.Background = new LinearGradientBrush(
-                Color.FromRgb(0xDC, 0xEC, 0xFF),
-                Color.FromRgb(0xF9, 0xE6, 0xF5),
+                Color.FromRgb(0xEC, 0xEC, 0xEC),
+                Color.FromRgb(0xFA, 0xFA, 0xFA),
                 new Point(0, 0),
                 new Point(1, 1));
-            Orb1.Fill = CreateRadial(Color.FromRgb(0x60, 0xA5, 0xFA));
-            Orb2.Fill = CreateRadial(Color.FromRgb(0xFB, 0x92, 0x3C));
-            Orb3.Fill = CreateRadial(Color.FromRgb(0x34, 0xD3, 0x99));
-            wallpaperSample = Color.FromRgb(0xC8, 0xE4, 0xF0);
-            ModeSubtitleText.Text = " · Light Liquid Glass on Light Wallpaper";
-            LightModeBtn.Style = (Style)Application.Current.Resources["GlassPrimaryButtonStyle"];
-            DarkModeBtn.Style = (Style)Application.Current.Resources["GlassSecondaryButtonStyle"];
+            Orb1.Fill = CreateRadial(Color.FromRgb(0xD8, 0xD8, 0xD8));
+            Orb2.Fill = CreateRadial(Color.FromRgb(0xE4, 0xE4, 0xE4));
+            Orb3.Fill = CreateRadial(Color.FromRgb(0xCE, 0xCE, 0xCE));
+            wallpaperSample = Color.FromRgb(0xE8, 0xE8, 0xE8);
+            ModeSubtitleText.Text = " · Bright Neutral Glass on Bright Wallpaper";
         }
 
         _wallpaperSampleColor = wallpaperSample;
@@ -90,8 +117,8 @@ public partial class StyleGalleryWindow : Window
         {
             RefractionSlider.Value = _baseAppearance.LiquidRefraction;
             EdgeSlider.Value = _baseAppearance.LiquidEdgeThickness;
-            ClaritySlider.Value = _baseAppearance.LiquidClarity;
-            TintSlider.Value = _baseAppearance.LiquidTint;
+            ClaritySlider.Value = _baseAppearance.GlassFrost;
+            TintSlider.Value = _baseAppearance.GlassTransparency;
             HighlightSlider.Value = _baseAppearance.LiquidHighlight;
             UpdateSliderLabels();
         }
@@ -105,8 +132,8 @@ public partial class StyleGalleryWindow : Window
     {
         RefractionValText.Text = $"{Math.Round(_baseAppearance.LiquidRefraction * 100)}%";
         EdgeValText.Text = $"{Math.Round(_baseAppearance.LiquidEdgeThickness * 100)}%";
-        ClarityValText.Text = $"{_baseAppearance.LiquidClarity:F1} px";
-        TintValText.Text = $"{Math.Round(_baseAppearance.LiquidTint * 100)}%";
+        ClarityValText.Text = $"{_baseAppearance.GlassFrost:F1} px";
+        TintValText.Text = $"{Math.Round(_baseAppearance.GlassTransparency * 100)}%";
         HighlightValText.Text = $"{Math.Round(_baseAppearance.LiquidHighlight * 100)}%";
     }
 
@@ -116,8 +143,8 @@ public partial class StyleGalleryWindow : Window
 
         _baseAppearance.LiquidRefraction = Math.Round(RefractionSlider.Value, 2);
         _baseAppearance.LiquidEdgeThickness = Math.Round(EdgeSlider.Value, 2);
-        _baseAppearance.LiquidClarity = Math.Round(ClaritySlider.Value, 1);
-        _baseAppearance.LiquidTint = Math.Round(TintSlider.Value, 2);
+        _baseAppearance.GlassFrost = Math.Round(ClaritySlider.Value, 1);
+        _baseAppearance.GlassTransparency = Math.Round(TintSlider.Value, 2);
         _baseAppearance.LiquidHighlight = Math.Round(HighlightSlider.Value, 2);
         UpdateSliderLabels();
 
@@ -132,8 +159,8 @@ public partial class StyleGalleryWindow : Window
         var def = new AppearanceConfig();
         _baseAppearance.LiquidRefraction = def.LiquidRefraction;
         _baseAppearance.LiquidEdgeThickness = def.LiquidEdgeThickness;
-        _baseAppearance.LiquidClarity = def.LiquidClarity;
-        _baseAppearance.LiquidTint = def.LiquidTint;
+        _baseAppearance.GlassFrost = def.GlassFrost;
+        _baseAppearance.GlassTransparency = def.GlassTransparency;
         _baseAppearance.LiquidHighlight = def.LiquidHighlight;
         SyncSlidersFromAppearance();
         foreach (var panel in new[] { PopupGlassPanel, ControlsGlassPanel, TooltipGlassPanel, DockGlassPanel })
@@ -311,7 +338,11 @@ public partial class StyleGalleryWindow : Window
         return b;
     }
 
-    private void OnSwitchDarkClick(object sender, RoutedEventArgs e) => ApplyGalleryMode(isDark: true);
+    private void OnSwitchDarkClick(object sender, RoutedEventArgs e) => ApplyGalleryWallpaper("Dark");
 
-    private void OnSwitchLightClick(object sender, RoutedEventArgs e) => ApplyGalleryMode(isDark: false);
+    private void OnSwitchLightClick(object sender, RoutedEventArgs e) => ApplyGalleryWallpaper("Bright");
+
+    private void OnSwitchColorfulClick(object sender, RoutedEventArgs e) => ApplyGalleryWallpaper("Colorful");
+
+    private void OnSwitchGrayClick(object sender, RoutedEventArgs e) => ApplyGalleryWallpaper("Gray");
 }

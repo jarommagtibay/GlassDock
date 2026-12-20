@@ -290,6 +290,15 @@ public partial class App : Application
         }
     }
 
+    public void OpenSettingsAt(string pageKey, string? matchText = null)
+    {
+        OpenSettingsWindow();
+        if (_settingsWindow is not null && !string.IsNullOrWhiteSpace(pageKey))
+        {
+            _settingsWindow.JumpToPageAndSetting(pageKey, matchText ?? string.Empty);
+        }
+    }
+
     public void NotifyRunningAppsChanged()
     {
         Dispatcher.BeginInvoke(() =>

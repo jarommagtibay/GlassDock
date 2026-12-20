@@ -142,35 +142,6 @@ internal static class DockPageBuilder
             host.NotifyDockLive("Dock", saveNow: true);
         });
 
-        var searchActionRow = new Grid { Margin = new Thickness(0, 2, 0, 8) };
-        searchActionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        searchActionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var searchActionLbl = new TextBlock { Text = "Search opens", FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
-        searchActionLbl.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
-
-        var searchSegWrap = new Border { CornerRadius = new CornerRadius(11), Padding = new Thickness(3) };
-        searchSegWrap.SetResourceReference(Border.BackgroundProperty, "GlassSubtleFillBrush");
-        var searchSegStack = new StackPanel { Orientation = Orientation.Horizontal };
-        foreach (var (mode, label) in new[] { (SearchActionMode.QuickLauncher, "Quick Launcher"), (SearchActionMode.WindowsSearch, "Windows Search") })
-        {
-            var captured = mode;
-            var rb = new RadioButton { Content = label, IsChecked = beh.SearchAction == captured, GroupName = "SearchActionSeg" };
-            rb.SetResourceReference(FrameworkElement.StyleProperty, "GlassSegmentItemStyle");
-            rb.Checked += (_, _) =>
-            {
-                beh.SearchAction = captured;
-                host.NotifyDockLive("Dock", saveNow: true);
-            };
-            searchSegStack.Children.Add(rb);
-        }
-        searchSegWrap.Child = searchSegStack;
-        Grid.SetColumn(searchActionLbl, 0);
-        Grid.SetColumn(searchSegWrap, 1);
-        searchActionRow.Children.Add(searchActionLbl);
-        searchActionRow.Children.Add(searchSegWrap);
-        stack.Children.Add(searchActionRow);
-
         AddToggle(stack, "Task View button", beh.ShowTaskViewButton, v =>
         {
             beh.ShowTaskViewButton = v;
@@ -182,6 +153,21 @@ internal static class DockPageBuilder
             beh.ShowNotificationCenterButton = v;
             host.NotifyDockLive("Dock", saveNow: true);
         });
+
+        AddToggle(stack, "System Tray popup (Beta)", beh.ShowTrayButton, v =>
+        {
+            beh.ShowTrayButton = v;
+            host.NotifyDockLive("Dock", saveNow: true);
+        });
+
+        var trayNote = new TextBlock
+        {
+            Text = "Shows a Tray chevron button on the dock (best effort; Windows 11 XAML builds only expose pinned/open tray icons). Turning off 'Hide Windows taskbar' restores the native Windows system tray.",
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 8)
+        };
+        trayNote.SetResourceReference(FrameworkElement.StyleProperty, "GlassCaptionTextStyle");
+        stack.Children.Add(trayNote);
 
         // Settings Global Hotkey capture row
         var hkGrid = new Grid { Margin = new Thickness(0, 10, 0, 0) };
@@ -235,16 +221,69 @@ internal static class DockPageBuilder
         hkGrid.Children.Add(hkBox);
         stack.Children.Add(hkGrid);
 
-        // Advanced section (Step 3 elevated scheduled task + Step 5 experimental genie added next)
+        // Advanced section
         var advLabel = new TextBlock
         {
-            Text = "Advanced",
+            Text = "Performance & Advanced",
             FontSize = 12,
             FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(0, 14, 0, 4)
+            Margin = new Thickness(0, 14, 0, 6)
         };
         advLabel.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
         stack.Children.Add(advLabel);
+
+        // Performance segmented control: Auto (default) / Always smooth / Battery saver
+        var perfLabel = new TextBlock { Text = "Performance mode", FontSize = 13, Margin = new Thickness(0, 0, 0, 6) };
+        perfLabel.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+        stack.Children.Add(perfLabel);
+
+        var perfSeg = new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(3),
+            Margin = new Thickness(0, 0, 0, 6)
+        };
+        perfSeg.SetResourceReference(Border.BackgroundProperty, "GlassSubtleFillBrush");
+        var perfGrid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3 };
+        foreach (var (pMode, pText) in new[]
+        {
+            (PerformanceMode.Auto, "Auto"),
+            (PerformanceMode.AlwaysSmooth, "Always smooth"),
+            (PerformanceMode.BatterySaver, "Battery saver")
+        })
+        {
+            var capturedMode = pMode;
+            bool isSel = host.SettingsService.Current.Appearance.Performance == capturedMode;
+            var btn = new Button
+            {
+                Content = pText,
+                Padding = new Thickness(8, 6, 8, 6),
+                FontSize = 12,
+                FontWeight = isSel ? FontWeights.SemiBold : FontWeights.Normal,
+                BorderThickness = new Thickness(0),
+                Cursor = Cursors.Hand
+            };
+            btn.SetResourceReference(FrameworkElement.StyleProperty, isSel ? "GlassPillButtonStyle" : "GlassSecondaryButtonStyle");
+            if (!isSel) btn.Background = Brushes.Transparent;
+            btn.Click += (_, _) =>
+            {
+                host.SettingsService.Current.Appearance.Performance = capturedMode;
+                host.NotifyDockLive("Look", saveNow: true);
+                host.RefreshCurrentTab();
+            };
+            perfGrid.Children.Add(btn);
+        }
+        perfSeg.Child = perfGrid;
+        stack.Children.Add(perfSeg);
+
+        var perfCaption = new TextBlock
+        {
+            Text = "Auto uses 60 fps while active and 10 fps at idle, pausing completely during fullscreen games, lock screen, or display off. Battery saver caps backdrop capture at 30 fps and disables the specular highlight arc and tap pulse.",
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 10)
+        };
+        perfCaption.SetResourceReference(FrameworkElement.StyleProperty, "GlassCaptionTextStyle");
+        stack.Children.Add(perfCaption);
 
         var adminToggle = new CheckBox
         {

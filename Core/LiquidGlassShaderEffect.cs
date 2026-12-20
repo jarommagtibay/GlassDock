@@ -57,7 +57,7 @@ public sealed class LiquidGlassShaderEffect : ShaderEffect
             nameof(TintColor),
             typeof(Color),
             typeof(LiquidGlassShaderEffect),
-            new UIPropertyMetadata(Color.FromArgb(0x17, 0xF5, 0xF9, 0xFF), PixelShaderConstantCallback(4)));
+            new UIPropertyMetadata(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF), PixelShaderConstantCallback(4)));
 
     public static readonly DependencyProperty EdgeThicknessProperty =
         DependencyProperty.Register(
@@ -250,15 +250,12 @@ public sealed class LiquidGlassShaderEffect : ShaderEffect
             glass.r = lerp(glass.r, rSplit, dispWeight * 0.85);
             glass.b = lerp(glass.b, bSplit, dispWeight * 0.85);
 
-            // Subtle natural saturation lift (1.14, keeping colors true and lively)
+            // Keep saturation neutral (<= 1.10) so gray wallpapers stay strictly colorless
             float luma = dot(glass, float3(0.2126, 0.7152, 0.0722));
-            glass = saturate(lerp(luma.xxx, glass, 1.14));
+            glass = saturate(lerp(luma.xxx, glass, 1.06));
 
-            // Clear 6-12% tint + at most +10% local darkening/lightening ONLY where text contrast would fail
-            float isDarkTint = 1.0 - step(0.5, TintColor.g);
-            float conflict = lerp(1.0 - luma, luma, isDarkTint);
-            float localProtect = smoothstep(0.60, 0.95, conflict) * 0.10;
-            float3 body = lerp(glass, TintColor.rgb, saturate(TintColor.a + localProtect));
+            // Pure neutral vertical glass fill + 300ms-smoothed adaptive legibility scrim passed via TintColor
+            float3 body = lerp(glass, TintColor.rgb, saturate(TintColor.a));
 
             // Dual specular rim lights: bright 1.5-2px top-left edge + fainter bottom-right edge
             float nDotTL = saturate(dot(normal, float2(-0.65, -0.76)));

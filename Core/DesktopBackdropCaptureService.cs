@@ -32,9 +32,11 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
 {
     public const double PaddingDip = 40.0;
 
-    private const int ActiveIntervalMs = 16;   // 60 fps while pointer over dock or pixels changing
-    private const int IdleIntervalMs = 100;    // 10 fps probe-only check when static (0 GPU uploads)
-    private const int PopupIdleIntervalMs = 250; // 4 fps check for popups/launcher (frozen unless background changes)
+    private const int ActiveIntervalMs = 16;         // 60 fps while pointer over dock or pixels changing
+    private const int BatteryActiveIntervalMs = 33;  // 30 fps cap in Battery Saver mode
+    private const int IdleIntervalMs = 100;          // 10 fps probe-only check when static (0 GPU uploads)
+    private const int BatteryIdleIntervalMs = 250;   // 4 fps probe-only check in Battery Saver mode
+    private const int PopupIdleIntervalMs = 250;     // 4 fps check for popups/launcher (frozen unless background changes)
     private const int IdleFrameThreshold = 10;
     private const int ProbeCount = 48;
 
@@ -55,12 +57,35 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
 
     private bool _hasLastProbes;
     private bool _pointerOver;
+    private Models.PerformanceMode _performanceMode = Models.PerformanceMode.Auto;
     private Color _lastAverageColor;
     private int _unchangedFrames;
     private bool _isRunning;
     private bool _disposed;
 
     public bool IsRunning => _isRunning;
+
+    public void SetPerformanceMode(Models.PerformanceMode mode)
+    {
+        _performanceMode = mode;
+        if (_isRunning && !_freezeOnOpenMode)
+        {
+            int target = _unchangedFrames >= IdleFrameThreshold && !_pointerOver
+                ? GetIdleIntervalMs()
+                : GetActiveIntervalMs();
+            _timer.Interval = TimeSpan.FromMilliseconds(target);
+        }
+    }
+
+    private bool IsBatteryThrottleActive() =>
+        _performanceMode == Models.PerformanceMode.BatterySaver
+        || (_performanceMode == Models.PerformanceMode.Auto && GlassWindowHelper.IsBatterySaverActive());
+
+    private int GetActiveIntervalMs() =>
+        _freezeOnOpenMode ? PopupIdleIntervalMs : (IsBatteryThrottleActive() ? BatteryActiveIntervalMs : ActiveIntervalMs);
+
+    private int GetIdleIntervalMs() =>
+        _freezeOnOpenMode ? PopupIdleIntervalMs : (IsBatteryThrottleActive() ? BatteryIdleIntervalMs : IdleIntervalMs);
 
     public event Action<LiquidBackdropFrame>? FrameUpdated;
     public event Action<string>? CaptureFailed;
@@ -152,7 +177,7 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
         _isRunning = true;
         _hasLastProbes = false;
         _unchangedFrames = 0;
-        _timer.Interval = TimeSpan.FromMilliseconds(_freezeOnOpenMode ? PopupIdleIntervalMs : ActiveIntervalMs);
+        _timer.Interval = TimeSpan.FromMilliseconds(GetActiveIntervalMs());
         _timer.Start();
 
         CaptureOnce(forceUpload: true);
@@ -184,7 +209,7 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
     {
         if (!_isRunning) return;
         _unchangedFrames = 0;
-        int targetMs = _freezeOnOpenMode ? PopupIdleIntervalMs : ActiveIntervalMs;
+        int targetMs = GetActiveIntervalMs();
         if (_timer.Interval.TotalMilliseconds > targetMs)
         {
             _timer.Interval = TimeSpan.FromMilliseconds(targetMs);
@@ -360,7 +385,7 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
             if (!pixelsChanged)
             {
                 _unchangedFrames++;
-                int idleMs = _freezeOnOpenMode ? PopupIdleIntervalMs : IdleIntervalMs;
+                int idleMs = GetIdleIntervalMs();
                 if (!_pointerOver && _unchangedFrames >= IdleFrameThreshold && _timer.Interval.TotalMilliseconds < idleMs)
                 {
                     _timer.Interval = TimeSpan.FromMilliseconds(idleMs);
@@ -370,7 +395,7 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
 
             _hasLastProbes = true;
             _unchangedFrames = 0;
-            int activeMs = _freezeOnOpenMode ? PopupIdleIntervalMs : ActiveIntervalMs;
+            int activeMs = GetActiveIntervalMs();
             if (_timer.Interval.TotalMilliseconds > activeMs)
             {
                 _timer.Interval = TimeSpan.FromMilliseconds(activeMs);

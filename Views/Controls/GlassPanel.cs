@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using GlassDock.Core;
 using GlassDock.Models;
@@ -33,6 +34,7 @@ public sealed class GlassPanel : ContentControl
     private const string PartContentClipHost = "PART_ContentClipHost";
     private const string PartFrostedLayers = "PART_FrostedLayers";
     private const string PartLiquidClipHost = "PART_LiquidClipHost";
+    private const string PartLiquidShaderHost = "PART_LiquidShaderHost";
     private const string PartLiquidBackdropImage = "PART_LiquidBackdropImage";
     private const string PartTintLayer = "PART_TintLayer";
     private const string PartSpecularClipHost = "PART_SpecularClipHost";
@@ -45,7 +47,9 @@ public sealed class GlassPanel : ContentControl
     private Grid? _contentClipHost;
     private Grid? _frostedLayers;
     private Grid? _liquidClipHost;
+    private Grid? _liquidShaderHost;
     private Image? _liquidBackdropImage;
+    private BlurEffect? _gpuFrostEffect;
     private Border? _tintLayer;
     private Grid? _specularClipHost;
     private Border? _specularArc;
@@ -255,6 +259,7 @@ public sealed class GlassPanel : ContentControl
         _contentClipHost = GetTemplateChild(PartContentClipHost) as Grid;
         _frostedLayers = GetTemplateChild(PartFrostedLayers) as Grid;
         _liquidClipHost = GetTemplateChild(PartLiquidClipHost) as Grid;
+        _liquidShaderHost = GetTemplateChild(PartLiquidShaderHost) as Grid;
         _liquidBackdropImage = GetTemplateChild(PartLiquidBackdropImage) as Image;
         _tintLayer = GetTemplateChild(PartTintLayer) as Border;
         _specularClipHost = GetTemplateChild(PartSpecularClipHost) as Grid;
@@ -279,18 +284,20 @@ public sealed class GlassPanel : ContentControl
 
     public bool EnableLiquidGlass(AppearanceConfig appearance, bool isDarkMode) =>
         EnableLiquidGlass(
+            appearance,
             appearance.LiquidClarity,
             appearance.LiquidRefraction,
             appearance.LiquidEdgeThickness,
-            appearance.LiquidTint,
+            appearance.GlassTransparency,
             appearance.LiquidHighlight,
             isDarkMode);
 
     public bool EnableLiquidGlass(
+        AppearanceConfig appearance,
         double clarityPx,
         double refractionStrength,
         double edgeThickness,
-        double tintAmount,
+        double transparencyAmount,
         double highlightStrength,
         bool isDarkMode)
     {
@@ -304,7 +311,9 @@ public sealed class GlassPanel : ContentControl
             _liquidEffect.EdgeThickness = Math.Clamp(edgeThickness, 0.15, 0.75);
             _liquidEffect.HighlightStrength = Math.Clamp(highlightStrength, 0.0, 2.0);
 
-            Color initialTint = ComputeClearGlassTint(null, isDarkMode, tintAmount);
+            ApplyGpuFrost(appearance.GlassFrost);
+
+            Color initialTint = ComputeNeutralGlassTint(appearance, null, isDarkMode);
             _lastShaderTint = initialTint;
             _liquidEffect.BeginAnimation(LiquidGlassShaderEffect.TintColorProperty, null);
             _liquidEffect.TintColor = initialTint;
@@ -330,8 +339,9 @@ public sealed class GlassPanel : ContentControl
         _liquidEffect.RefractionStrength = Math.Clamp(appearance.LiquidRefraction, 0.0, 2.0);
         _liquidEffect.EdgeThickness = Math.Clamp(appearance.LiquidEdgeThickness, 0.15, 0.75);
         _liquidEffect.HighlightStrength = Math.Clamp(appearance.LiquidHighlight, 0.0, 2.0);
+        ApplyGpuFrost(appearance.GlassFrost);
 
-        Color tint = ComputeClearGlassTint(avgBackdrop, isDarkMode, appearance.LiquidTint);
+        Color tint = ComputeNeutralGlassTint(appearance, avgBackdrop, isDarkMode);
         _lastShaderTint = tint;
         _liquidEffect.BeginAnimation(LiquidGlassShaderEffect.TintColorProperty, null);
         _liquidEffect.TintColor = tint;
@@ -354,18 +364,16 @@ public sealed class GlassPanel : ContentControl
         _liquidEffect.PillUvOffset = frame.PillUvOffset;
         _liquidEffect.PillUvScale = frame.PillUvScale;
         _liquidEffect.TextureSize = frame.TextureDipSize;
+        ApplyGpuFrost(appearance.GlassFrost);
 
-        Color nextTint = ComputeClearGlassTint(
-            appearance.WallpaperAdaptiveTint ? frame.AverageColor : null,
-            isDarkMode,
-            appearance.LiquidTint);
+        Color nextTint = ComputeNeutralGlassTint(appearance, frame.AverageColor, isDarkMode);
 
-        if (ColorDiff(nextTint, _lastShaderTint) >= 8)
+        if (ColorDiff(nextTint, _lastShaderTint) >= 5)
         {
             _lastShaderTint = nextTint;
             if (GlassWindowHelper.AreAnimationsEnabled())
             {
-                var anim = new ColorAnimation(nextTint, TimeSpan.FromMilliseconds(260))
+                var anim = new ColorAnimation(nextTint, TimeSpan.FromMilliseconds(300))
                 {
                     EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
                 };
@@ -383,6 +391,11 @@ public sealed class GlassPanel : ContentControl
     {
         _liquidGlassActive = false;
 
+        if (_liquidShaderHost is not null)
+        {
+            _liquidShaderHost.Effect = null;
+        }
+
         if (_liquidBackdropImage is not null)
         {
             _liquidBackdropImage.Effect = null;
@@ -394,16 +407,44 @@ public sealed class GlassPanel : ContentControl
             _liquidClipHost.Visibility = Visibility.Collapsed;
         }
 
-        // Reveal simple clear tinted fallback layers when Liquid Glass is disabled
         if (_frostedLayers is not null)
         {
             _frostedLayers.Visibility = Visibility.Visible;
         }
     }
 
+    private void ApplyGpuFrost(double frostPx)
+    {
+        if (_liquidBackdropImage is null) return;
+        double radius = Math.Clamp(frostPx, 0.0, 16.0);
+        if (radius <= 0.15)
+        {
+            if (_liquidBackdropImage.Effect is not null) _liquidBackdropImage.Effect = null;
+            return;
+        }
+
+        _gpuFrostEffect ??= new BlurEffect
+        {
+            KernelType = KernelType.Gaussian,
+            RenderingBias = RenderingBias.Performance
+        };
+        if (Math.Abs(_gpuFrostEffect.Radius - radius) > 0.05)
+        {
+            _gpuFrostEffect.Radius = radius;
+        }
+        if (!ReferenceEquals(_liquidBackdropImage.Effect, _gpuFrostEffect))
+        {
+            _liquidBackdropImage.Effect = _gpuFrostEffect;
+        }
+    }
+
     private void ApplyLiquidEffectVisualState()
     {
-        if (_liquidBackdropImage is not null)
+        if (_liquidShaderHost is not null)
+        {
+            _liquidShaderHost.Effect = _liquidEffect;
+        }
+        else if (_liquidBackdropImage is not null)
         {
             _liquidBackdropImage.Effect = _liquidEffect;
         }
@@ -413,7 +454,6 @@ public sealed class GlassPanel : ContentControl
             _liquidClipHost.Visibility = Visibility.Visible;
         }
 
-        // Part 2C: HIDE frosted layers completely when Liquid Glass is active (shader owns the look)
         if (_frostedLayers is not null)
         {
             _frostedLayers.Visibility = Visibility.Collapsed;
@@ -430,21 +470,72 @@ public sealed class GlassPanel : ContentControl
     }
 
     /// <summary>
-    /// Computes the subtle 6-12% clear glass tint:
-    /// white-ish on dark backgrounds, dark-ish on light backgrounds.
+    /// Computes pure neutral glassmorphism tint (R=G=B by default) + adaptive neutral legibility scrim:
+    /// - If backdrop luminance L > 0.60: adds black 10%
+    /// - If L < 0.35: adds white 10%
+    /// - Linearly interpolates in between (smoothed over 300ms on GPU).
     /// </summary>
-    private static Color ComputeClearGlassTint(Color? avgBehind, bool isDarkMode, double tintAmount)
+    internal static Color ComputeNeutralGlassTint(AppearanceConfig appearance, Color? avgBehind, bool isDarkMode)
     {
-        byte alpha = (byte)Math.Clamp(Math.Round(Math.Clamp(tintAmount, 0.0, 0.30) * 255.0), 0, 77);
+        Color accent = appearance.MatchWindowsAccent
+            ? GlassWindowHelper.GetWindowsAccentColor()
+            : GlassWindowHelper.GetWindowsAccentColor(appearance.CustomAccentHex);
 
-        bool darkBackdrop = avgBehind.HasValue
-            ? ((0.299 * avgBehind.Value.R + 0.587 * avgBehind.Value.G + 0.114 * avgBehind.Value.B) / 255.0) < 0.52
-            : isDarkMode;
+        Color baseRgb = ThemeService.ResolveGlassTintRgb(appearance, accent);
+        double baseAlpha = Math.Clamp(appearance.GlassTransparency, 0.0, 0.60);
 
-        // White-ish on dark backgrounds so glass catches light; dark-ish on light backgrounds for definition
-        return darkBackdrop
-            ? Color.FromArgb(alpha, 0xF4, 0xF8, 0xFF)
-            : Color.FromArgb(alpha, 0x12, 0x16, 0x20);
+        if (!avgBehind.HasValue)
+        {
+            byte a = (byte)Math.Clamp(Math.Round(baseAlpha * 255.0), 0, 180);
+            return Color.FromArgb(a, baseRgb.R, baseRgb.G, baseRgb.B);
+        }
+
+        // Measure pure perceptual luminance L of the captured backdrop
+        double luma = (0.2126 * avgBehind.Value.R + 0.7152 * avgBehind.Value.G + 0.0722 * avgBehind.Value.B) / 255.0;
+
+        // Neutral adaptive legibility scrim:
+        // L < 0.35 => +10% white; L > 0.60 => +10% black; smoothly interpolated across [0.35, 0.60]
+        double scrimAlpha = 0.0;
+        double scrimRgb = 255.0;
+        if (luma > 0.60)
+        {
+            scrimAlpha = 0.10;
+            scrimRgb = 0.0;
+        }
+        else if (luma < 0.35)
+        {
+            scrimAlpha = 0.10;
+            scrimRgb = 255.0;
+        }
+        else
+        {
+            // Midpoint 0.475 -> 0 scrim; smoothly rises to 0.10 toward either end
+            double mid = 0.475;
+            if (luma < mid)
+            {
+                scrimAlpha = ((mid - luma) / (mid - 0.35)) * 0.10;
+                scrimRgb = 255.0;
+            }
+            else
+            {
+                scrimAlpha = ((luma - mid) / (0.60 - mid)) * 0.10;
+                scrimRgb = 0.0;
+            }
+        }
+
+        // Porter-Duff source-over composite of scrim over base tint (keeps pure R=G=B when Neutral!)
+        double outAlpha = scrimAlpha + baseAlpha * (1.0 - scrimAlpha);
+        if (outAlpha <= 0.001) return Color.FromArgb(0, baseRgb.R, baseRgb.G, baseRgb.B);
+
+        double r = (scrimRgb * scrimAlpha + baseRgb.R * baseAlpha * (1.0 - scrimAlpha)) / outAlpha;
+        double g = (scrimRgb * scrimAlpha + baseRgb.G * baseAlpha * (1.0 - scrimAlpha)) / outAlpha;
+        double b = (scrimRgb * scrimAlpha + baseRgb.B * baseAlpha * (1.0 - scrimAlpha)) / outAlpha;
+
+        return Color.FromArgb(
+            (byte)Math.Clamp(Math.Round(outAlpha * 255.0), 0, 200),
+            (byte)Math.Clamp(Math.Round(r), 0, 255),
+            (byte)Math.Clamp(Math.Round(g), 0, 255),
+            (byte)Math.Clamp(Math.Round(b), 0, 255));
     }
 
     private static int ColorDiff(Color a, Color b) =>

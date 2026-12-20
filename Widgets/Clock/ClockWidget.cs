@@ -14,8 +14,8 @@ namespace GlassDock.Widgets.Clock;
 /// </summary>
 public sealed class ClockWidget : IWidget
 {
-    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Color.FromArgb(0xCC, 0x18, 0x1B, 0x24));
-    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
+    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Colors.Transparent);
+    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Colors.Transparent);
 
     private readonly DockConfig _config;
     private readonly DispatcherTimer _timer;
@@ -29,6 +29,7 @@ public sealed class ClockWidget : IWidget
     private Grid? _calendarGrid;
     private DateTime _displayedMonth = new(DateTime.Today.Year, DateTime.Today.Month, 1);
     private bool _isPopupOpen;
+    private bool _isSuspended;
     private string _lastMinuteKey = string.Empty;
     private bool _disposed;
 
@@ -82,11 +83,9 @@ public sealed class ClockWidget : IWidget
 
         UpdateTimeDisplay(force: true);
 
-        _timer = new DispatcherTimer(DispatcherPriority.Background)
-        {
-            Interval = TimeSpan.FromSeconds(1)
-        };
+        _timer = new DispatcherTimer(DispatcherPriority.Background);
         _timer.Tick += OnTick;
+        ScheduleNextTick();
         _timer.Start();
     }
 
@@ -194,6 +193,11 @@ public sealed class ClockWidget : IWidget
     {
         _isPopupOpen = true;
         UpdatePopupTime();
+        if (!_isSuspended)
+        {
+            _timer.Interval = TimeSpan.FromSeconds(1);
+            if (!_timer.IsEnabled) _timer.Start();
+        }
     }
 
     public void OnPopupClosed()
@@ -203,14 +207,47 @@ public sealed class ClockWidget : IWidget
         _popupDateText = null;
         _popupMonthHeader = null;
         _calendarGrid = null;
+        if (!_isSuspended) ScheduleNextTick();
+    }
+
+    public void SetSuspended(bool suspended)
+    {
+        if (_disposed || _isSuspended == suspended) return;
+        _isSuspended = suspended;
+        if (suspended)
+        {
+            _timer.Stop();
+        }
+        else
+        {
+            UpdateTimeDisplay(force: true);
+            if (_isPopupOpen) UpdatePopupTime();
+            ScheduleNextTick();
+            _timer.Start();
+        }
+    }
+
+    private void ScheduleNextTick()
+    {
+        if (_isPopupOpen)
+        {
+            _timer.Interval = TimeSpan.FromSeconds(1);
+            return;
+        }
+
+        // Sleep directly until the next minute boundary when popup is closed (zero 1s idle ticks)
+        var now = DateTime.Now;
+        int msUntilNextMinute = Math.Max(500, ((60 - now.Second) * 1000) - now.Millisecond + 100);
+        _timer.Interval = TimeSpan.FromMilliseconds(msUntilNextMinute);
     }
 
     private void OnTick(object? sender, EventArgs e)
     {
-        if (_disposed) return;
+        if (_disposed || _isSuspended) return;
 
         UpdateTimeDisplay(force: false);
         if (_isPopupOpen) UpdatePopupTime();
+        else ScheduleNextTick();
     }
 
     private void UpdateTimeDisplay(bool force)

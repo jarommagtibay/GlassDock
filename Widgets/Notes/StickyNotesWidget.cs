@@ -24,8 +24,8 @@ public sealed class StickyNoteItem
 /// </summary>
 public sealed class StickyNotesWidget : IWidget
 {
-    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Color.FromArgb(0xD8, 0xD9, 0xA8, 0x26));
-    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Color.FromArgb(0x45, 0xFF, 0xFF, 0xFF));
+    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Colors.Transparent);
+    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Colors.Transparent);
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
     private static readonly Dictionary<string, (Color Swatch, SolidColorBrush Tint25)> Pastels = new(StringComparer.OrdinalIgnoreCase)

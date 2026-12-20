@@ -13,8 +13,8 @@ namespace GlassDock.Widgets.QuickSettings;
 /// </summary>
 public sealed class QuickSettingsWidget : IWidget
 {
-    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Color.FromArgb(0xCC, 0x1E, 0x22, 0x2E));
-    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
+    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Colors.Transparent);
+    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Colors.Transparent);
 
     private readonly Dispatcher _dispatcher;
     private readonly Border _dockTile;

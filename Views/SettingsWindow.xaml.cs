@@ -31,10 +31,11 @@ public partial class SettingsWindow : Window
         new("Theme", "Look", "Theme", "auto light dark appearance mode"),
         new("Accent color", "Look", "Accent color", "hue hex swatch match windows color"),
         new("Match Windows accent", "Look", "Match Windows accent", "color theme system"),
+        new("Glass tint", "Look", "Glass tint", "neutral colorless accent custom glassmorphism"),
+        new("Transparency", "Look", "Transparency", "opacity clear glass tint"),
+        new("Frost", "Look", "Frost", "blur gpu gaussian glassmorphism"),
         new("Refraction", "Look", "Refraction", "liquid glass bend lens bevel shader"),
         new("Edge thickness", "Look", "Edge thickness", "liquid glass rim bevel width"),
-        new("Clarity (blur)", "Look", "Clarity (blur)", "liquid glass blur sharp clear"),
-        new("Tint", "Look", "Tint", "liquid glass opacity color"),
         new("Highlight", "Look", "Highlight", "liquid glass specular rim glow fresnel"),
         new("Corner roundness", "Look", "Corner roundness", "radius pill rounded corners"),
         new("Wallpaper adaptive tint", "Look", "Wallpaper adaptive tint", "background color blend"),
@@ -55,11 +56,12 @@ public partial class SettingsWindow : Window
         new("Show all running apps", "Dock", "Show all running apps", "unpinned open windows"),
         new("Show on all monitors", "Dock", "Show on all monitors", "multi-monitor displays"),
         new("Start with Windows", "Dock", "Start with Windows", "startup boot autostart launch"),
-        new("Show Search", "Dock", "Show Search", "taskbar search icon quick launcher win+s"),
-        new("Search opens", "Dock", "Search opens", "quick launcher windows search win+s"),
+        new("Show Search", "Dock", "Show Search", "taskbar search icon quick launcher"),
         new("Task View button", "Dock", "Task View button", "taskbar virtual desktops win+tab"),
         new("Notification Center button", "Dock", "Notification Center button", "taskbar action center win+n"),
+        new("System Tray popup", "Dock", "System Tray popup", "tray icons notification chevron beta"),
         new("Open Settings hotkey", "Dock", "Open Settings hotkey", "shortcut keyboard ctrl+alt+d"),
+        new("Performance mode", "Dock", "Performance mode", "cpu gpu battery saver auto smooth fps suspend fullscreen"),
         new("Run GlassDock as administrator", "Dock", "Run GlassDock as administrator", "elevated uac task manager scheduled task"),
         new("Experimental: window genie effect", "Dock", "Experimental: window genie effect", "animation minimize restore mesh 3d squeeze"),
         // Widgets
@@ -504,6 +506,11 @@ public partial class SettingsWindow : Window
     {
         SidebarSearchBox.Text = string.Empty;
         SidebarSearchBox.Focus();
+    }
+
+    public void JumpToPageAndSetting(string pageKey, string matchText)
+    {
+        JumpToSetting(new SettingsSearchEntry(matchText, pageKey, matchText, string.Empty));
     }
 
     private void JumpToSetting(SettingsSearchEntry entry)

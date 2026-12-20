@@ -64,14 +64,21 @@ public sealed class RunningAppsService : IDisposable
     private readonly NativeMethods.WinEventDelegate _winEventCallback;
     private int _debounceScheduled;
     private string _lastStateFingerprint = string.Empty;
+    private bool _isSuspended;
     private bool _disposed;
 
     public IReadOnlyList<RunningAppGroup> CurrentApps { get; private set; } = [];
 
     public event EventHandler<IReadOnlyList<RunningAppGroup>>? RunningAppsChanged;
+    public event Action<bool, bool>? ShellHostForegroundChanged;
     public event Action<IntPtr, bool>? WindowMinimizeChanged;
     public event Action<IntPtr>? ForegroundWindowChanged;
     public event Action<IntPtr>? WindowDestroyed;
+
+    private bool _lastStartMenuOpen;
+    private bool _lastWinSearchOpen;
+    private IntPtr _lastCheckedFgHwnd;
+    private static readonly ConcurrentDictionary<uint, string> PidPathCache = new();
 
     public RunningAppsService(Dispatcher dispatcher)
     {
@@ -84,10 +91,10 @@ public sealed class RunningAppsService : IDisposable
         };
         _debounceTimer.Tick += OnDebounceTick;
 
-        // Lightweight 2-second safety re-scan (only notifies UI if qualifying windows actually changed)
+        // Lightweight 5-second safety re-scan (WinEventHooks handle instant changes; this is safety-net only)
         _safetyRescanTimer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
         {
-            Interval = TimeSpan.FromSeconds(2)
+            Interval = TimeSpan.FromSeconds(5)
         };
         _safetyRescanTimer.Tick += OnSafetyRescanTick;
     }
@@ -138,7 +145,14 @@ public sealed class RunningAppsService : IDisposable
         uint dwEventThread,
         uint dwmsEventTime)
     {
-        if (_disposed || hwnd == IntPtr.Zero || idObject != NativeMethods.OBJID_WINDOW || idChild != 0)
+        if (_disposed || _isSuspended || hwnd == IntPtr.Zero || idObject != NativeMethods.OBJID_WINDOW || idChild != 0)
+        {
+            return;
+        }
+
+        // Ignore child-control show/hide/destroy noise (only top-level windows affect the dock)
+        if (eventType is NativeMethods.EVENT_OBJECT_SHOW or NativeMethods.EVENT_OBJECT_HIDE or NativeMethods.EVENT_OBJECT_DESTROY
+            && NativeMethods.GetParent(hwnd) != IntPtr.Zero)
         {
             return;
         }
@@ -193,7 +207,25 @@ public sealed class RunningAppsService : IDisposable
 
     private void OnSafetyRescanTick(object? sender, EventArgs e)
     {
+        if (_isSuspended) return;
         RefreshNow(forceNotify: false);
+    }
+
+    public void SetSuspended(bool suspended)
+    {
+        if (_disposed || _isSuspended == suspended) return;
+        _isSuspended = suspended;
+        if (suspended)
+        {
+            _safetyRescanTimer.Stop();
+            _debounceTimer.Stop();
+            Interlocked.Exchange(ref _debounceScheduled, 0);
+        }
+        else
+        {
+            _safetyRescanTimer.Start();
+            RefreshNow(forceNotify: false);
+        }
     }
 
     public void RefreshNow(bool forceNotify = true)
@@ -202,6 +234,8 @@ public sealed class RunningAppsService : IDisposable
 
         try
         {
+            CheckShellHostForeground();
+
             var groups = EnumerateRunningApps();
             string fp = ComputeFingerprint(groups);
             if (!forceNotify && fp == _lastStateFingerprint)
@@ -216,6 +250,38 @@ public sealed class RunningAppsService : IDisposable
         catch (Exception ex)
         {
             Logger.Error("Failed to enumerate running apps.", ex);
+        }
+    }
+
+    private void CheckShellHostForeground()
+    {
+        if (ShellHostForegroundChanged is null) return;
+
+        IntPtr fg = NativeMethods.GetForegroundWindow();
+        if (fg == _lastCheckedFgHwnd) return;
+        _lastCheckedFgHwnd = fg;
+
+        bool startOpen = false;
+        bool searchOpen = false;
+        if (fg != IntPtr.Zero)
+        {
+            NativeMethods.GetWindowThreadProcessId(fg, out uint pid);
+            if (pid != 0)
+            {
+                string proc = GetProcessNameFallback((int)pid);
+                if (proc.Equals("StartMenuExperienceHost", StringComparison.OrdinalIgnoreCase))
+                    startOpen = true;
+                else if (proc.Equals("SearchHost", StringComparison.OrdinalIgnoreCase)
+                         || proc.Equals("SearchApp", StringComparison.OrdinalIgnoreCase))
+                    searchOpen = true;
+            }
+        }
+
+        if (startOpen != _lastStartMenuOpen || searchOpen != _lastWinSearchOpen)
+        {
+            _lastStartMenuOpen = startOpen;
+            _lastWinSearchOpen = searchOpen;
+            ShellHostForegroundChanged.Invoke(startOpen, searchOpen);
         }
     }
 
@@ -482,6 +548,8 @@ public sealed class RunningAppsService : IDisposable
 
     private static string QueryProcessPath(uint pid)
     {
+        if (PidPathCache.TryGetValue(pid, out string? cached)) return cached;
+
         IntPtr hProc = NativeMethods.OpenProcess(NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
         if (hProc == IntPtr.Zero) return string.Empty;
 
@@ -491,7 +559,10 @@ public sealed class RunningAppsService : IDisposable
             uint capacity = (uint)sb.Capacity;
             if (NativeMethods.QueryFullProcessImageName(hProc, 0, sb, ref capacity))
             {
-                return sb.ToString();
+                string path = sb.ToString();
+                if (PidPathCache.Count > 256) PidPathCache.Clear();
+                PidPathCache[pid] = path;
+                return path;
             }
         }
         catch
@@ -648,15 +719,8 @@ public sealed class RunningAppsService : IDisposable
         var (targetElevated, integrity) = ElevationHelper.InspectWindowElevation(targetHwnd);
         if (targetElevated && !ElevationHelper.IsCurrentProcessElevated)
         {
-            Logger.Info($"Dock click on elevated target '{item.Name}' (hwnd=0x{targetHwnd.ToInt64():X}, integrity={integrity}): UIPI blocks minimize/SetForegroundWindow; re-launching target to activate.");
-            if (!string.IsNullOrWhiteSpace(item.TargetPath))
-            {
-                var (ok, cancelled) = LaunchItemWithStatus(item, suppressGenericToast: true);
-                if (ok) return true;
-                if (cancelled) return false;
-            }
-
-            SettingsService.ShowQuietToast("This app runs as administrator, so GlassDock can't control it.");
+            Logger.Warn($"Dock click on elevated target '{item.Name}' (hwnd=0x{targetHwnd.ToInt64():X}, elevated=True, integrity={integrity}): result=False, win32Err=5 (UIPI blocks focus/minimize).");
+            ShowElevatedControlToast(item.Name);
             return false;
         }
 
@@ -667,12 +731,21 @@ public sealed class RunningAppsService : IDisposable
         {
             bool minOk = NativeMethods.ShowWindow(targetHwnd, NativeMethods.SW_MINIMIZE);
             int err = Marshal.GetLastWin32Error();
-            Logger.Info($"Minimize '{item.Name}' (hwnd=0x{targetHwnd.ToInt64():X}, elevated={targetElevated}): result={minOk}, win32Err={err}");
+            Logger.Info($"Minimize '{item.Name}' (hwnd=0x{targetHwnd.ToInt64():X}, elevated={targetElevated}, integrity={integrity}): result={minOk}, win32Err={err}");
             return false;
         }
 
-        FocusWindow(targetHwnd);
+        FocusWindow(targetHwnd, item.Name);
         return false;
+    }
+
+    private static void ShowElevatedControlToast(string? appName)
+    {
+        string display = string.IsNullOrWhiteSpace(appName) ? "This app" : appName.Trim();
+        SettingsService.ShowActionToast(
+            $"{display} runs as administrator. Turn on 'Run GlassDock as administrator' in Settings > Dock to control it from the dock.",
+            "Open Settings",
+            () => (System.Windows.Application.Current as App)?.OpenSettingsAt("Dock", "Run GlassDock as administrator"));
     }
 
     public static void LaunchItem(DockItemModel item) => _ = LaunchItemWithStatus(item);
@@ -777,17 +850,21 @@ public sealed class RunningAppsService : IDisposable
         }
     }
 
-    public static void FocusWindow(IntPtr hwnd)
+    public static void FocusWindow(IntPtr hwnd, string? appName = null)
     {
         try
         {
-            if (!NativeMethods.IsWindow(hwnd)) return;
+            if (!NativeMethods.IsWindow(hwnd))
+            {
+                Logger.Warn($"FocusWindow skipped (hwnd=0x{hwnd.ToInt64():X}): result=False, win32Err=1400 (ERROR_INVALID_WINDOW_HANDLE)");
+                return;
+            }
 
             var (targetElevated, integrity) = ElevationHelper.InspectWindowElevation(hwnd);
             if (targetElevated && !ElevationHelper.IsCurrentProcessElevated)
             {
-                Logger.Warn($"FocusWindow skipped (hwnd=0x{hwnd.ToInt64():X}, elevated=True, integrity={integrity}): UIPI blocks non-elevated SetForegroundWindow.");
-                SettingsService.ShowQuietToast("This app runs as administrator, so GlassDock can't control it.");
+                Logger.Warn($"FocusWindow skipped (hwnd=0x{hwnd.ToInt64():X}, elevated=True, integrity={integrity}): result=False, win32Err=5 (UIPI blocks SetForegroundWindow).");
+                ShowElevatedControlToast(appName ?? GetWindowTitle(hwnd));
                 return;
             }
 
@@ -824,7 +901,7 @@ public sealed class RunningAppsService : IDisposable
                 if (attachedFg) NativeMethods.AttachThreadInput(currentThread, fgThread, false);
             }
 
-            Logger.Info($"FocusWindow (hwnd=0x{hwnd.ToInt64():X}, elevated={targetElevated}, integrity={integrity}): result={fgResult}, win32Err={fgErr}");
+            Logger.Info($"FocusWindow '{appName ?? GetWindowTitle(hwnd)}' (hwnd=0x{hwnd.ToInt64():X}, elevated={targetElevated}, integrity={integrity}): result={fgResult}, win32Err={fgErr}");
         }
         catch (Exception ex)
         {
@@ -840,10 +917,23 @@ public sealed class RunningAppsService : IDisposable
                 ? item.ActiveWindowHandle
                 : item.WindowHandles.FirstOrDefault(NativeMethods.IsWindow);
 
-            if (hwnd != IntPtr.Zero)
+            if (hwnd == IntPtr.Zero)
             {
-                NativeMethods.PostMessage(hwnd, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                Logger.Warn($"CloseWindow '{item.Name}': result=False, win32Err=1400 (no valid hwnd)");
+                return;
             }
+
+            var (targetElevated, integrity) = ElevationHelper.InspectWindowElevation(hwnd);
+            if (targetElevated && !ElevationHelper.IsCurrentProcessElevated)
+            {
+                Logger.Warn($"CloseWindow '{item.Name}' (hwnd=0x{hwnd.ToInt64():X}, elevated=True, integrity={integrity}): result=False, win32Err=5 (UIPI blocks WM_CLOSE)");
+                ShowElevatedControlToast(item.Name);
+                return;
+            }
+
+            bool ok = NativeMethods.PostMessage(hwnd, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+            int err = Marshal.GetLastWin32Error();
+            Logger.Info($"CloseWindow '{item.Name}' (hwnd=0x{hwnd.ToInt64():X}, elevated={targetElevated}, integrity={integrity}): result={ok}, win32Err={err}");
         }
         catch (Exception ex)
         {
@@ -855,13 +945,28 @@ public sealed class RunningAppsService : IDisposable
     {
         try
         {
-            // First gracefully close all app windows via WM_CLOSE
+            bool anyBlockedByUipi = false;
             foreach (var hwnd in item.WindowHandles)
             {
-                if (NativeMethods.IsWindow(hwnd))
+                if (!NativeMethods.IsWindow(hwnd)) continue;
+
+                var (targetElevated, integrity) = ElevationHelper.InspectWindowElevation(hwnd);
+                if (targetElevated && !ElevationHelper.IsCurrentProcessElevated)
                 {
-                    NativeMethods.PostMessage(hwnd, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                    Logger.Warn($"QuitApplication '{item.Name}' (hwnd=0x{hwnd.ToInt64():X}, elevated=True, integrity={integrity}): result=False, win32Err=5 (UIPI blocks WM_CLOSE)");
+                    anyBlockedByUipi = true;
+                    continue;
                 }
+
+                bool ok = NativeMethods.PostMessage(hwnd, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                int err = Marshal.GetLastWin32Error();
+                Logger.Info($"QuitApplication '{item.Name}' (hwnd=0x{hwnd.ToInt64():X}, elevated={targetElevated}, integrity={integrity}): result={ok}, win32Err={err}");
+            }
+
+            if (anyBlockedByUipi)
+            {
+                ShowElevatedControlToast(item.Name);
+                return;
             }
 
             // If process has no responding window, request MainWindow close
@@ -870,8 +975,17 @@ public sealed class RunningAppsService : IDisposable
                 using var proc = Process.GetProcessById(item.ProcessId);
                 if (!proc.HasExited)
                 {
-                    proc.CloseMainWindow();
+                    bool mainClosed = proc.CloseMainWindow();
+                    Logger.Info($"QuitApplication CloseMainWindow '{item.Name}' (pid={item.ProcessId}): result={mainClosed}");
                 }
+            }
+        }
+        catch (Win32Exception wex)
+        {
+            Logger.Warn($"QuitApplication '{item.Name}': result=False, win32Err={wex.NativeErrorCode}, message={wex.Message}");
+            if (wex.NativeErrorCode == 5 && !ElevationHelper.IsCurrentProcessElevated)
+            {
+                ShowElevatedControlToast(item.Name);
             }
         }
         catch (Exception ex)

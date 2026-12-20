@@ -189,7 +189,7 @@ public static class GlassWindowHelper
         if (isDarkMode)
         {
             byte alpha = (byte)Math.Clamp(Math.Round(0x1A * strength), 0x08, 0x45);
-            return Color.FromArgb(alpha, 0x10, 0x10, 0x18);
+            return Color.FromArgb(alpha, 0x14, 0x14, 0x14);
         }
         else
         {

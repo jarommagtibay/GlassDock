@@ -183,114 +183,80 @@ public sealed class ThemeService : IDisposable
             ? Color.FromArgb(0x54, 0xFF, 0xFF, 0xFF)  // 35% of primary
             : Color.FromArgb(0x4F, 0x00, 0x00, 0x00);
 
-        // Fallback / clear tinted glass fill (used only when live Liquid Glass falls back on failure/battery/transparency-off)
-        Color topTint;
-        Color bottomTint;
+        // Pure neutral glassmorphism fill (R=G=B): white 10%->6% dark mode, white 18%->10% light mode,
+        // or optional accent/custom tint only if explicitly selected in Settings > Look.
+        Color baseTintRgb = ResolveGlassTintRgb(appearance, accent);
+        double userOpacity = Math.Clamp(appearance.GlassTransparency, 0.0, 0.60);
 
-        if (isDark)
+        byte topAlpha;
+        byte botAlpha;
+        if (quality == GlassQuality.Low)
         {
-            byte topAlpha = quality switch
+            // Fallback glass when live capture is off (screenshot-safe or system fallback): pure neutral translucent fill
+            topAlpha = isDark ? (byte)Math.Clamp(Math.Round((0.18 + userOpacity * 0.55) * 255), 28, 210)
+                              : (byte)Math.Clamp(Math.Round((0.26 + userOpacity * 0.55) * 255), 38, 220);
+            botAlpha = isDark ? (byte)Math.Clamp(Math.Round((0.12 + userOpacity * 0.50) * 255), 20, 195)
+                              : (byte)Math.Clamp(Math.Round((0.16 + userOpacity * 0.50) * 255), 26, 205);
+            if (appearance.GlassTint == GlassTintMode.Neutral)
             {
-                GlassQuality.High => ScaleAlpha(0x38, Math.Max(0.4, tintStrength)),
-                GlassQuality.Medium => ScaleAlpha(0x78, Math.Max(0.4, tintStrength)),
-                _ => 0xC8 // Simple clear tinted fallback glass fill
-            };
-            byte botAlpha = quality switch
-            {
-                GlassQuality.High => ScaleAlpha(0x4C, Math.Max(0.4, tintStrength)),
-                GlassQuality.Medium => ScaleAlpha(0x8C, Math.Max(0.4, tintStrength)),
-                _ => 0xD6
-            };
-
-            topTint = Color.FromArgb(topAlpha, 0x18, 0x1A, 0x22);
-            bottomTint = Color.FromArgb(botAlpha, 0x10, 0x12, 0x18);
+                baseTintRgb = isDark ? Color.FromRgb(0x18, 0x18, 0x18) : Color.FromRgb(0xF4, 0xF4, 0xF4);
+            }
         }
         else
         {
-            byte topAlpha = quality switch
-            {
-                GlassQuality.High => ScaleAlpha(0x42, Math.Max(0.4, tintStrength)),
-                GlassQuality.Medium => ScaleAlpha(0x88, Math.Max(0.4, tintStrength)),
-                _ => 0xD4 // Simple clear tinted fallback glass fill
-            };
-            byte botAlpha = quality switch
-            {
-                GlassQuality.High => ScaleAlpha(0x2E, Math.Max(0.4, tintStrength)),
-                GlassQuality.Medium => ScaleAlpha(0x76, Math.Max(0.4, tintStrength)),
-                _ => 0xC6
-            };
-
-            topTint = Color.FromArgb(topAlpha, 0xFA, 0xFC, 0xFF);
-            bottomTint = Color.FromArgb(botAlpha, 0xF0, 0xF4, 0xFA);
+            // Default colorless glassmorphism: white 10%->6% dark mode, white 18%->10% light mode
+            double scale = userOpacity > 0.001 ? (userOpacity / 0.12) : 0.0;
+            topAlpha = (byte)Math.Clamp(Math.Round((isDark ? 0.10 : 0.18) * scale * 255.0), 0, 153);
+            botAlpha = (byte)Math.Clamp(Math.Round((isDark ? 0.06 : 0.10) * scale * 255.0), 0, 153);
         }
 
-        // Apply subtle up-to-15% adaptive wallpaper tint
-        topTint = GlassWindowHelper.BlendAdaptiveTint(topTint, effectiveWallpaper, 0.15);
-        bottomTint = GlassWindowHelper.BlendAdaptiveTint(bottomTint, effectiveWallpaper, 0.15);
+        Color topTint = Color.FromArgb(topAlpha, baseTintRgb.R, baseTintRgb.G, baseTintRgb.B);
+        Color bottomTint = Color.FromArgb(botAlpha, baseTintRgb.R, baseTintRgb.G, baseTintRgb.B);
+
+        // Only blend wallpaper if user explicitly opted into non-neutral adaptive tint
+        if (effectiveWallpaper.HasValue && appearance.GlassTint != GlassTintMode.Neutral)
+        {
+            topTint = GlassWindowHelper.BlendAdaptiveTint(topTint, effectiveWallpaper, 0.12);
+            bottomTint = GlassWindowHelper.BlendAdaptiveTint(bottomTint, effectiveWallpaper, 0.12);
+        }
 
         var tintBrush = new LinearGradientBrush(topTint, bottomTint, new Point(0, 0), new Point(0, 1));
         tintBrush.Freeze();
 
-        // Layer 3: Saturation Lift (accent at 6% from bottom-left)
-        var satLift = new LinearGradientBrush(
-            Color.FromArgb(0x0F, accent.R, accent.G, accent.B),
-            Color.FromArgb(0x00, accent.R, accent.G, accent.B),
-            new Point(0, 1),
-            new Point(0.85, 0.15));
-        satLift.Freeze();
+        // Layer 3: Saturation Lift removed (purely transparent so neutral glass has zero blue/accent cast)
+        var satLift = FreezeBrush(Colors.Transparent);
 
-        // Layer 5: Specular Edge (1px diagonal gradient: light 65->10->35%, dark 45->6->22%)
+        // Layer 5: Specular Edge (1px top-left white 35% fading to bottom-right white 10%)
         var specular = new LinearGradientBrush
         {
             StartPoint = new Point(0, 0),
             EndPoint = new Point(1, 1)
         };
-        if (isDark)
-        {
-            specular.GradientStops.Add(new GradientStop(Color.FromArgb(0x73, 0xFF, 0xFF, 0xFF), 0.0));
-            specular.GradientStops.Add(new GradientStop(Color.FromArgb(0x0F, 0xFF, 0xFF, 0xFF), 0.5));
-            specular.GradientStops.Add(new GradientStop(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF), 1.0));
-        }
-        else
-        {
-            specular.GradientStops.Add(new GradientStop(Color.FromArgb(0xA6, 0xFF, 0xFF, 0xFF), 0.0));
-            specular.GradientStops.Add(new GradientStop(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF), 0.5));
-            specular.GradientStops.Add(new GradientStop(Color.FromArgb(0x59, 0xFF, 0xFF, 0xFF), 1.0));
-        }
+        specular.GradientStops.Add(new GradientStop(Color.FromArgb(0x59, 0xFF, 0xFF, 0xFF), 0.0)); // 35%
+        specular.GradientStops.Add(new GradientStop(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF), 0.5)); // 16%
+        specular.GradientStops.Add(new GradientStop(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF), 1.0)); // 10%
         specular.Freeze();
 
-        // Layer 7: Top Sheen (top 35% at 10% opacity white->transparent)
+        // Layer 7: Top Sheen (pure neutral subtle white reflection)
         var sheen = new LinearGradientBrush(
-            Color.FromArgb(isDark ? (byte)0x0B : (byte)0x12, 0xFF, 0xFF, 0xFF),
+            Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF),
             Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF),
             new Point(0, 0),
             new Point(0, 1));
         sheen.Freeze();
 
-        // Refraction-like double lens rim (subtle dark outer edge + luminous inner gradient lens line)
-        var outerRim = FreezeBrush(isDark
-            ? Color.FromArgb(0x3D, 0x00, 0x00, 0x00)
-            : Color.FromArgb(0x1C, 0x00, 0x00, 0x00));
+        // Pure neutral outer rim & lens line
+        var outerRim = FreezeBrush(Color.FromArgb(0x20, 0x00, 0x00, 0x00));
 
         var lensLine = new LinearGradientBrush
         {
             StartPoint = new Point(0, 0),
             EndPoint = new Point(1, 0)
         };
-        if (isDark)
-        {
-            lensLine.GradientStops.Add(new GradientStop(Color.FromArgb(0x05, 0xFF, 0xFF, 0xFF), 0.0));
-            lensLine.GradientStops.Add(new GradientStop(Color.FromArgb(0x52, 0xFF, 0xFF, 0xFF), 0.28));
-            lensLine.GradientStops.Add(new GradientStop(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF), 0.65));
-            lensLine.GradientStops.Add(new GradientStop(Color.FromArgb(0x05, 0xFF, 0xFF, 0xFF), 1.0));
-        }
-        else
-        {
-            lensLine.GradientStops.Add(new GradientStop(Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF), 0.0));
-            lensLine.GradientStops.Add(new GradientStop(Color.FromArgb(0xA8, 0xFF, 0xFF, 0xFF), 0.28));
-            lensLine.GradientStops.Add(new GradientStop(Color.FromArgb(0x50, 0xFF, 0xFF, 0xFF), 0.65));
-            lensLine.GradientStops.Add(new GradientStop(Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF), 1.0));
-        }
+        lensLine.GradientStops.Add(new GradientStop(Color.FromArgb(0x05, 0xFF, 0xFF, 0xFF), 0.0));
+        lensLine.GradientStops.Add(new GradientStop(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF), 0.28));
+        lensLine.GradientStops.Add(new GradientStop(Color.FromArgb(0x20, 0xFF, 0xFF, 0xFF), 0.65));
+        lensLine.GradientStops.Add(new GradientStop(Color.FromArgb(0x05, 0xFF, 0xFF, 0xFF), 1.0));
         lensLine.Freeze();
 
         var specularArc = new RadialGradientBrush
@@ -300,8 +266,8 @@ public sealed class ThemeService : IDisposable
             RadiusX = 0.52,
             RadiusY = 0.85
         };
-        specularArc.GradientStops.Add(new GradientStop(Color.FromArgb(isDark ? (byte)0x5C : (byte)0x96, 0xFF, 0xFF, 0xFF), 0.0));
-        specularArc.GradientStops.Add(new GradientStop(Color.FromArgb(isDark ? (byte)0x1E : (byte)0x38, 0xFF, 0xFF, 0xFF), 0.45));
+        specularArc.GradientStops.Add(new GradientStop(Color.FromArgb(0x4D, 0xFF, 0xFF, 0xFF), 0.0));
+        specularArc.GradientStops.Add(new GradientStop(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF), 0.45));
         specularArc.GradientStops.Add(new GradientStop(Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 1.0));
         specularArc.Freeze();
 
@@ -320,10 +286,10 @@ public sealed class ThemeService : IDisposable
             GlassSpecularArcBrush = specularArc,
             GlassInnerGlowBrush = FreezeBrush(Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF)), // White 8%
             GlassTopSheenBrush = sheen,
-            GlassNoiseOpacity = quality == GlassQuality.Low ? 0 : 0.006,
+            GlassNoiseOpacity = 0.0,
             GlassEffectLayerOpacity = quality == GlassQuality.Low ? 0.65 : 1.0,
-            AmbientShadowOpacity = isDark ? 0.40 : 0.22,
-            ContactShadowOpacity = 0.12,
+            AmbientShadowOpacity = 0.20,
+            ContactShadowOpacity = 0.10,
             AccentBrush = FreezeBrush(accent),
             AccentSubtleBrush = FreezeBrush(Color.FromArgb(0x38, accent.R, accent.G, accent.B)),
             TextPrimaryBrush = FreezeBrush(textPrimaryColor),
@@ -336,8 +302,33 @@ public sealed class ThemeService : IDisposable
             IconPlateFillBrush = FreezeBrush(isDark ? Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x52, 0xFF, 0xFF, 0xFF)),
             IconPlateBorderBrush = FreezeBrush(isDark ? Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x1C, 0x00, 0x00, 0x00)),
             SeparatorBrush = FreezeBrush(isDark ? Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x30, 0x00, 0x00, 0x00)),
-            RunningDotBrush = FreezeBrush(isDark ? Color.FromArgb(0xD9, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0xC8, 0x14, 0x16, 0x1E))
+            RunningDotBrush = FreezeBrush(isDark ? Color.FromArgb(0xD9, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0xC8, 0x18, 0x18, 0x18))
         };
+    }
+
+    public static Color ResolveGlassTintRgb(AppearanceConfig appearance, Color accent)
+    {
+        if (appearance.GlassTint == GlassTintMode.FollowAccent)
+        {
+            return Color.FromRgb(accent.R, accent.G, accent.B);
+        }
+
+        if (appearance.GlassTint == GlassTintMode.Custom && !string.IsNullOrWhiteSpace(appearance.CustomGlassTintHex))
+        {
+            try
+            {
+                if (ColorConverter.ConvertFromString(appearance.CustomGlassTintHex.Trim()) is Color custom)
+                {
+                    return Color.FromRgb(custom.R, custom.G, custom.B);
+                }
+            }
+            catch
+            {
+                // Fall back to pure neutral.
+            }
+        }
+
+        return Colors.White; // Pure neutral R=G=B
     }
 
     private static DockThemePalette BuildHighContrastPalette(Color accent)

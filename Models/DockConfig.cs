@@ -66,6 +66,21 @@ public enum SearchActionMode
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
+public enum GlassTintMode
+{
+    Neutral,
+    FollowAccent,
+    Custom
+}
+
+public enum PerformanceMode
+{
+    Auto,
+    AlwaysSmooth,
+    BatterySaver
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
 public enum DockItemType
 {
     ClassicApp,
@@ -78,7 +93,7 @@ public enum DockItemType
 
 public sealed class DockConfig
 {
-    public const int CurrentSchemaVersion = 4;
+    public const int CurrentSchemaVersion = 5;
 
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
     public AppearanceConfig Appearance { get; set; } = new();
@@ -110,18 +125,23 @@ public sealed class AppearanceConfig
     public double ScreenEdgeMargin { get; set; } = 12.0;
     public double BlurStrength { get; set; } = 1.0;
     public double TintStrength { get; set; } = 1.0;
-    // Part 2 Liquid Glass optical tuning defaults (crystal clear on both light & dark wallpapers)
+    // Neutral glassmorphism & Liquid Glass optical tuning
+    public GlassTintMode GlassTint { get; set; } = GlassTintMode.Neutral;
+    public string CustomGlassTintHex { get; set; } = "#FFFFFF";
+    public double GlassTransparency { get; set; } = 0.12;     // 0.0 - 0.60 (0% - 60%)
+    public double GlassFrost { get; set; } = 6.0;             // 0.0 - 16.0 px (GPU BlurEffect)
     public double LiquidRefraction { get; set; } = 1.15;      // 0.0 - 2.0
     public double LiquidEdgeThickness { get; set; } = 0.45;   // 0.15 - 0.75 (fraction of half-height)
-    public double LiquidClarity { get; set; } = 1.2;          // 0.0 - 3.0 px (5-tap blur)
-    public double LiquidTint { get; set; } = 0.09;            // 0.0 - 0.30 (6-12% default)
+    public double LiquidClarity { get; set; } = 1.2;          // 0.0 - 3.0 px
+    public double LiquidTint { get; set; } = 0.10;            // legacy alias kept in sync
     public double LiquidHighlight { get; set; } = 1.0;        // 0.0 - 2.0 (rim lights + Fresnel)
-    public bool WallpaperAdaptiveTint { get; set; } = true;
-    public bool UniformIconPlates { get; set; } = true;
-    public bool MatchWindowsAccent { get; set; } = true;
+    public bool WallpaperAdaptiveTint { get; set; } = false;
+    public bool UniformIconPlates { get; set; } = false;
+    public bool MatchWindowsAccent { get; set; } = false;
     public string CustomAccentHex { get; set; } = "#0A84FF";
     public bool ShowInScreenshots { get; set; } = true;
     public bool ReducedTransparency { get; set; } = false;
+    public PerformanceMode Performance { get; set; } = PerformanceMode.Auto;
 }
 
 public sealed class BehaviorConfig
@@ -140,6 +160,7 @@ public sealed class BehaviorConfig
     public SearchActionMode SearchAction { get; set; } = SearchActionMode.QuickLauncher;
     public bool ShowTaskViewButton { get; set; } = false;
     public bool ShowNotificationCenterButton { get; set; } = false;
+    public bool ShowTrayButton { get; set; } = false;
     public bool ExperimentalGenieEffect { get; set; } = false;
     public string SettingsHotkey { get; set; } = "Ctrl+Alt+D";
 }

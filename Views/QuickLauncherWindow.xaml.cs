@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -6,6 +7,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using GlassDock.Core;
 using GlassDock.Models;
 using GlassDock.Services;
@@ -19,24 +21,48 @@ public sealed class LauncherResultItem
     public required string Category { get; init; }
     public string? Path { get; init; }
     public string? MathResult { get; init; }
+    public string? WebSearchUrl { get; init; }
+    public string? Glyph { get; init; }
     public ImageSource? Icon { get; set; }
 }
 
 /// <summary>
-/// Spotlight-style centered glass Quick Launcher triggered by Alt+Space.
-/// Searches pinned apps, Start Menu shortcuts, user files (Desktop/Documents/Downloads),
-/// and evaluates math expressions safely in real time.
+/// Step 3 Glass Search Popup (640px wide, 20px radius, Step 1 neutral glass):
+/// - Centered above the dock, 56px search field with Fluent glyph, auto-focus, Esc closes.
+/// - Empty state: Top apps (4x2 grid of 8 icons) + Recent (up to 6 items). Zero news/ads/web content.
+/// - Typed grouped results (&lt;100ms cached index): Calculator, Apps, Settings (ms-settings:),
+///   Files, and final "Search the web" row + quiet "Open in Windows Search" footer.
+/// - Arrow keys, Enter to open, Ctrl+Enter to run as administrator, 150ms fade + scale (0.97 -> 1).
 /// </summary>
 public partial class QuickLauncherWindow : Window
 {
+    private static readonly (string Name, string Target, string Keywords)[] BuiltInSettings =
+    [
+        ("Windows Settings", "ms-settings:", "settings system"),
+        ("Wi-Fi Settings", "ms-settings:network-wifi", "wifi wireless internet network"),
+        ("Bluetooth & Devices", "ms-settings:bluetooth", "bluetooth headphones mouse keyboard"),
+        ("Display Settings", "ms-settings:display", "screen resolution scale monitor brightness"),
+        ("Sound Settings", "ms-settings:sound", "audio volume microphone speaker"),
+        ("Power & Battery", "ms-settings:powersleep", "battery sleep power"),
+        ("Installed Apps", "ms-settings:appsfeatures", "uninstall programs software"),
+        ("Windows Update", "ms-settings:windowsupdate", "update security patch"),
+        ("Personalization", "ms-settings:personalization", "wallpaper theme dark light colors"),
+        ("Privacy & Security", "ms-settings:privacy", "permissions camera mic defender"),
+        ("Task Manager", "taskmgr.exe", "processes performance cpu memory"),
+        ("Control Panel", "control.exe", "legacy settings devices")
+    ];
+
     private readonly DockConfig _config;
     private readonly IconCacheService _iconCache;
     private readonly ObservableCollection<LauncherResultItem> _results = [];
     private readonly DesktopBackdropCaptureService _searchLiquidCapture;
-    private readonly DesktopBackdropCaptureService _resultsLiquidCapture;
+    private readonly List<LauncherResultItem> _recentItems = [];
 
     private List<(string Name, string Path, string Category)>? _cachedIndex;
     private CancellationTokenSource? _searchCts;
+    private bool _isHiding;
+
+    public event Action<bool>? OpenStateChanged;
 
     public QuickLauncherWindow(DockConfig config, IconCacheService iconCache)
     {
@@ -47,19 +73,10 @@ public partial class QuickLauncherWindow : Window
         ResultsList.ItemsSource = _results;
 
         _searchLiquidCapture = new DesktopBackdropCaptureService(this, () => GetPanelRectPx(SearchGlassPanel), freezeOnOpenMode: true);
-        _searchLiquidCapture.FrameUpdated += f => ApplyLiquidFrame(SearchGlassPanel, f);
+        _searchLiquidCapture.FrameUpdated += ApplyLiquidFrame;
         _searchLiquidCapture.CaptureFailed += _ => SearchGlassPanel.DisableLiquidGlass();
 
-        _resultsLiquidCapture = new DesktopBackdropCaptureService(this, () => GetPanelRectPx(ResultsGlassPanel), freezeOnOpenMode: true);
-        _resultsLiquidCapture.FrameUpdated += f => ApplyLiquidFrame(ResultsGlassPanel, f);
-        _resultsLiquidCapture.CaptureFailed += _ => ResultsGlassPanel.DisableLiquidGlass();
-
-        Closed += (_, _) =>
-        {
-            _searchLiquidCapture.Dispose();
-            _resultsLiquidCapture.Dispose();
-        };
-
+        Closed += (_, _) => _searchLiquidCapture.Dispose();
         Deactivated += (_, _) => HideLauncher();
         PreviewKeyDown += (_, e) =>
         {
@@ -69,6 +86,9 @@ public partial class QuickLauncherWindow : Window
                 HideLauncher();
             }
         };
+
+        // Pre-warm background index asynchronously so first search is < 100ms
+        _ = BuildIndexAsync();
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -84,48 +104,228 @@ public partial class QuickLauncherWindow : Window
                 NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(exStyle));
             }
         }
-        catch
-        {
-            // Ignore.
-        }
+        catch { }
     }
 
-    public void ToggleOpen()
+    public void ToggleOpen(FrameworkElement? dockPillAnchor = null)
     {
-        if (IsVisible)
+        if (IsVisible && !_isHiding)
         {
             HideLauncher();
             return;
         }
 
-        // Position centered in upper-middle third (Spotlight style)
-        var work = SystemParameters.WorkArea;
-        Left = work.Left + ((work.Width - Width) / 2.0);
-        Top = work.Top + Math.Max(80, work.Height * 0.22);
-
+        _isHiding = false;
         SearchBox.Text = string.Empty;
         _results.Clear();
-        ResultsGlassPanel.Visibility = Visibility.Collapsed;
+        ResultsList.Visibility = Visibility.Collapsed;
+        EmptyStatePanel.Visibility = Visibility.Visible;
+        PopulateEmptyState();
+
+        PositionCenteredAboveDock(dockPillAnchor);
 
         Show();
         Activate();
         SearchBox.Focus();
+        OpenStateChanged?.Invoke(true);
 
-        StartLauncherLiquidGlass();
+        PlayOpenAnimation();
+        Dispatcher.BeginInvoke(StartLauncherLiquidGlass, System.Windows.Threading.DispatcherPriority.Loaded);
 
-        // Build/refresh lightweight index asynchronously on first open
-        if (_cachedIndex is null)
+        if (_cachedIndex is null) _ = BuildIndexAsync();
+    }
+
+    private void PositionCenteredAboveDock(FrameworkElement? dockPillAnchor)
+    {
+        var work = SystemParameters.WorkArea;
+        double desiredLeft = work.Left + ((work.Width - Width) / 2.0);
+        double desiredTop = work.Top + Math.Max(72, work.Height * 0.20);
+
+        if (dockPillAnchor is not null && dockPillAnchor.IsLoaded)
         {
-            _ = BuildIndexAsync();
+            try
+            {
+                var dpi = VisualTreeHelper.GetDpi(dockPillAnchor);
+                double dx = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+                double dy = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+                Point pt = dockPillAnchor.PointToScreen(new Point(0, 0));
+                double pillCenterX = (pt.X / dx) + (dockPillAnchor.ActualWidth / 2.0);
+                double pillTopY = pt.Y / dy;
+
+                desiredLeft = Math.Clamp(pillCenterX - (Width / 2.0), work.Left - 24, work.Right - Width + 24);
+                double estHeight = ActualHeight > 120 ? ActualHeight : 440;
+                desiredTop = Math.Clamp(pillTopY - estHeight - 8.0, work.Top + 12.0, work.Bottom - estHeight);
+            }
+            catch { }
         }
+
+        Left = desiredLeft;
+        Top = desiredTop;
+    }
+
+    private void PlayOpenAnimation()
+    {
+        if (!GlassWindowHelper.AreAnimationsEnabled())
+        {
+            PopupMotionRoot.Opacity = 1.0;
+            PopupScale.ScaleX = 1.0;
+            PopupScale.ScaleY = 1.0;
+            return;
+        }
+
+        var dur = TimeSpan.FromMilliseconds(150);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        PopupMotionRoot.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, dur) { EasingFunction = ease });
+        PopupScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.97, 1.0, dur) { EasingFunction = ease });
+        PopupScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.97, 1.0, dur) { EasingFunction = ease });
     }
 
     public void HideLauncher()
     {
+        if (!IsVisible || _isHiding) return;
+        _isHiding = true;
         _searchCts?.Cancel();
         _searchLiquidCapture.Stop();
-        _resultsLiquidCapture.Stop();
-        if (IsVisible) Hide();
+        OpenStateChanged?.Invoke(false);
+
+        if (!GlassWindowHelper.AreAnimationsEnabled())
+        {
+            Hide();
+            _isHiding = false;
+            return;
+        }
+
+        var dur = TimeSpan.FromMilliseconds(150);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+        var fade = new DoubleAnimation(1.0, 0.0, dur) { EasingFunction = ease };
+        fade.Completed += (_, _) =>
+        {
+            if (_isHiding)
+            {
+                Hide();
+                _isHiding = false;
+            }
+        };
+        PopupMotionRoot.BeginAnimation(OpacityProperty, fade);
+        PopupScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.0, 0.97, dur) { EasingFunction = ease });
+        PopupScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.0, 0.97, dur) { EasingFunction = ease });
+    }
+
+    private void PopulateEmptyState()
+    {
+        TopAppsGrid.Children.Clear();
+        RecentListPanel.Children.Clear();
+
+        // Top apps: up to 8 apps (pinned first, then cached Start Menu apps)
+        var topCandidates = new List<(string Name, string Path)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var pin in _config.PinnedApps)
+        {
+            if (!string.IsNullOrWhiteSpace(pin.TargetPath) && seen.Add(pin.Name))
+                topCandidates.Add((pin.Name, pin.TargetPath));
+        }
+
+        if (_cachedIndex is not null)
+        {
+            foreach (var item in _cachedIndex)
+            {
+                if (topCandidates.Count >= 8) break;
+                if (item.Category is "App" or "Pinned App" && seen.Add(item.Name))
+                    topCandidates.Add((item.Name, item.Path));
+            }
+        }
+
+        foreach (var app in topCandidates.Take(8))
+        {
+            var captured = app;
+            var img = new Image { Width = 28, Height = 28, Stretch = Stretch.Uniform, Margin = new Thickness(0, 0, 0, 5) };
+            RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+
+            var lbl = new TextBlock
+            {
+                Text = captured.Name,
+                FontSize = 11.5,
+                TextAlignment = TextAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            lbl.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+
+            var tileStack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
+            tileStack.Children.Add(img);
+            tileStack.Children.Add(lbl);
+
+            var btn = new Button
+            {
+                Content = tileStack,
+                Padding = new Thickness(6, 8, 6, 8),
+                Margin = new Thickness(3)
+            };
+            btn.SetResourceReference(FrameworkElement.StyleProperty, "GlassListRowButtonStyle");
+            btn.Click += (_, _) => LaunchEntry(new LauncherResultItem
+            {
+                Title = captured.Name,
+                Subtitle = captured.Path,
+                Category = "Apps",
+                Path = captured.Path
+            }, runAsAdmin: (Keyboard.Modifiers & ModifierKeys.Control) != 0);
+
+            TopAppsGrid.Children.Add(btn);
+            _ = LoadIconAsync(captured.Path, captured.Name, img);
+        }
+
+        // Recent: up to 6 recently opened items (fallback to recent Downloads if empty)
+        var recents = _recentItems.Take(6).ToList();
+        if (recents.Count == 0 && _cachedIndex is not null)
+        {
+            recents = _cachedIndex
+                .Where(x => x.Category is "File" or "Folder")
+                .Take(6)
+                .Select(x => new LauncherResultItem { Title = x.Name, Subtitle = x.Path, Category = x.Category, Path = x.Path })
+                .ToList();
+        }
+
+        RecentHeader.Visibility = recents.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var rec in recents)
+        {
+            var captured = rec;
+            var rowGrid = new Grid();
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var img = new Image { Width = 20, Height = 20, Stretch = Stretch.Uniform };
+            RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+            var titleTb = new TextBlock { Text = captured.Title, FontSize = 12.5, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+            titleTb.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+            var catTb = new TextBlock { Text = captured.Category, FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
+            catTb.SetResourceReference(FrameworkElement.StyleProperty, "GlassCaptionTextStyle");
+
+            Grid.SetColumn(img, 0);
+            Grid.SetColumn(titleTb, 1);
+            Grid.SetColumn(catTb, 2);
+            rowGrid.Children.Add(img);
+            rowGrid.Children.Add(titleTb);
+            rowGrid.Children.Add(catTb);
+
+            var btn = new Button { Content = rowGrid, MinHeight = 36, Padding = new Thickness(8, 4, 8, 4), Margin = new Thickness(0, 0, 0, 3) };
+            btn.SetResourceReference(FrameworkElement.StyleProperty, "GlassListRowButtonStyle");
+            btn.Click += (_, _) => LaunchEntry(captured, runAsAdmin: (Keyboard.Modifiers & ModifierKeys.Control) != 0);
+            RecentListPanel.Children.Add(btn);
+
+            if (!string.IsNullOrWhiteSpace(captured.Path))
+                _ = LoadIconAsync(captured.Path, captured.Title, img);
+        }
+    }
+
+    private async Task LoadIconAsync(string path, string name, Image target)
+    {
+        try
+        {
+            var icon = await _iconCache.GetIconAsync(path, name, 48).ConfigureAwait(false);
+            await Dispatcher.InvokeAsync(() => target.Source = icon);
+        }
+        catch { }
     }
 
     private void StartLauncherLiquidGlass()
@@ -133,44 +333,27 @@ public partial class QuickLauncherWindow : Window
         if (GlassWindowHelper.GetAutomaticFallbackReason(_config.Appearance) is not null)
         {
             SearchGlassPanel.DisableLiquidGlass();
-            ResultsGlassPanel.DisableLiquidGlass();
             return;
         }
 
         bool isDark = ThemeService.BuildPalette(_config.Appearance).IsDarkMode;
         if (SearchGlassPanel.EnableLiquidGlass(_config.Appearance, isDark))
         {
-            _searchLiquidCapture.TryStart();
+            if (_searchLiquidCapture.IsRunning) _searchLiquidCapture.ForceRecaptureOnce();
+            else _searchLiquidCapture.TryStart();
         }
     }
 
-    private void SyncResultsLiquidGlass()
-    {
-        if (ResultsGlassPanel.Visibility != Visibility.Visible || GlassWindowHelper.GetAutomaticFallbackReason(_config.Appearance) is not null)
-        {
-            _resultsLiquidCapture.Stop();
-            ResultsGlassPanel.DisableLiquidGlass();
-            return;
-        }
-
-        bool isDark = ThemeService.BuildPalette(_config.Appearance).IsDarkMode;
-        if (ResultsGlassPanel.EnableLiquidGlass(_config.Appearance, isDark))
-        {
-            if (_resultsLiquidCapture.IsRunning) _resultsLiquidCapture.ForceRecaptureOnce();
-            else _resultsLiquidCapture.TryStart();
-        }
-    }
-
-    private void ApplyLiquidFrame(Controls.GlassPanel panel, LiquidBackdropFrame frame)
+    private void ApplyLiquidFrame(LiquidBackdropFrame frame)
     {
         if (!IsVisible) return;
         bool isDark = ThemeService.BuildPalette(_config.Appearance).IsDarkMode;
-        panel.UpdateLiquidBackdrop(frame, _config.Appearance, isDark);
+        SearchGlassPanel.UpdateLiquidBackdrop(frame, _config.Appearance, isDark);
     }
 
     private NativeMethods.RECT? GetPanelRectPx(Controls.GlassPanel panel)
     {
-        if (!IsLoaded || !IsVisible || panel.Visibility != Visibility.Visible || panel.ActualWidth <= 0 || panel.ActualHeight <= 0)
+        if (!IsLoaded || !IsVisible || panel.ActualWidth <= 0 || panel.ActualHeight <= 0)
             return null;
 
         try
@@ -188,10 +371,7 @@ public partial class QuickLauncherWindow : Window
                 Bottom = (int)Math.Round(pt.Y) + h
             };
         }
-        catch
-        {
-            return null;
-        }
+        catch { return null; }
     }
 
     private Task BuildIndexAsync()
@@ -201,16 +381,12 @@ public partial class QuickLauncherWindow : Window
             var items = new List<(string Name, string Path, string Category)>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            // 1. Pinned apps
             foreach (var app in _config.PinnedApps)
             {
-                if (!string.IsNullOrWhiteSpace(app.TargetPath) && seen.Add(app.Name))
-                {
-                    items.Add((app.Name, app.TargetPath, "Pinned App"));
-                }
+                if (!string.IsNullOrWhiteSpace(app.TargetPath) && seen.Add("app:" + app.Name))
+                    items.Add((app.Name, app.TargetPath, "Apps"));
             }
 
-            // 2. Start Menu shortcuts (.lnk)
             string[] startDirs =
             [
                 Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu),
@@ -229,17 +405,13 @@ public partial class QuickLauncherWindow : Window
                             && !name.Contains("Uninstall", StringComparison.OrdinalIgnoreCase)
                             && seen.Add("app:" + name))
                         {
-                            items.Add((name, file, "App"));
+                            items.Add((name, file, "Apps"));
                         }
                     }
                 }
-                catch
-                {
-                    // Skip restricted subdirectories.
-                }
+                catch { }
             }
 
-            // 3. Top-level user files in Desktop, Documents, Downloads
             string[] fileDirs =
             [
                 Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
@@ -256,15 +428,10 @@ public partial class QuickLauncherWindow : Window
                     {
                         string name = Path.GetFileName(entry);
                         if (!string.IsNullOrWhiteSpace(name) && seen.Add("file:" + entry))
-                        {
-                            items.Add((name, entry, Directory.Exists(entry) ? "Folder" : "File"));
-                        }
+                            items.Add((name, entry, "Files"));
                     }
                 }
-                catch
-                {
-                    // Skip restricted folders.
-                }
+                catch { }
             }
 
             _cachedIndex = items;
@@ -284,10 +451,12 @@ public partial class QuickLauncherWindow : Window
         if (string.IsNullOrEmpty(query))
         {
             _results.Clear();
-            ResultsGlassPanel.Visibility = Visibility.Collapsed;
+            ResultsList.Visibility = Visibility.Collapsed;
+            EmptyStatePanel.Visibility = Visibility.Visible;
             return;
         }
 
+        EmptyStatePanel.Visibility = Visibility.Collapsed;
         _ = RunSearchAsync(query, cts.Token);
     }
 
@@ -296,15 +465,12 @@ public partial class QuickLauncherWindow : Window
         try
         {
             if (_cachedIndex is null)
-            {
                 await BuildIndexAsync().ConfigureAwait(false);
-            }
-
             if (token.IsCancellationRequested) return;
 
             var matches = new List<LauncherResultItem>();
 
-            // 1. Instant Math Expression Evaluator
+            // 1. Calculator (instant math)
             if (SimpleMathEvaluator.TryEvaluate(query, out double mathVal))
             {
                 string formatted = mathVal.ToString("G12", CultureInfo.InvariantCulture);
@@ -313,32 +479,66 @@ public partial class QuickLauncherWindow : Window
                     Title = $"= {formatted}",
                     Subtitle = $"Press Enter to copy result of {query}",
                     Category = "Calculator",
-                    MathResult = formatted
+                    MathResult = formatted,
+                    Glyph = "\uE8EF"
                 });
             }
 
-            // 2. Match indexed apps & files (prioritizing prefix matches)
+            // 2. Apps (fast cached index -> < 100ms)
             var index = _cachedIndex ?? [];
-            var filtered = index
-                .Where(x => x.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
+            var appHits = index
+                .Where(x => x.Category == "Apps" && x.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
                 .OrderByDescending(x => x.Name.StartsWith(query, StringComparison.OrdinalIgnoreCase))
-                .ThenBy(x => x.Category == "File" ? 1 : 0)
                 .ThenBy(x => x.Name.Length)
-                .Take(8)
+                .Take(5)
                 .ToList();
 
-            foreach (var item in filtered)
+            foreach (var app in appHits)
             {
-                var icon = await _iconCache.GetIconAsync(item.Path, item.Name, 64).ConfigureAwait(false);
+                var icon = await _iconCache.GetIconAsync(app.Path, app.Name, 48).ConfigureAwait(false);
+                matches.Add(new LauncherResultItem { Title = app.Name, Subtitle = app.Path, Category = "Apps", Path = app.Path, Icon = icon });
+            }
+
+            // 3. Settings (ms-settings: pages)
+            var settingHits = BuiltInSettings
+                .Where(s => s.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
+                         || s.Keywords.Contains(query, StringComparison.OrdinalIgnoreCase))
+                .Take(3);
+            foreach (var s in settingHits)
+            {
                 matches.Add(new LauncherResultItem
                 {
-                    Title = item.Name,
-                    Subtitle = item.Path,
-                    Category = item.Category,
-                    Path = item.Path,
-                    Icon = icon
+                    Title = s.Name,
+                    Subtitle = s.Target,
+                    Category = "Settings",
+                    Path = s.Target,
+                    Glyph = "\uE713"
                 });
             }
+
+            // 4. Files
+            var fileHits = index
+                .Where(x => x.Category == "Files" && x.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(x => x.Name.StartsWith(query, StringComparison.OrdinalIgnoreCase))
+                .ThenBy(x => x.Name.Length)
+                .Take(4)
+                .ToList();
+
+            foreach (var file in fileHits)
+            {
+                var icon = await _iconCache.GetIconAsync(file.Path, file.Name, 48).ConfigureAwait(false);
+                matches.Add(new LauncherResultItem { Title = file.Name, Subtitle = file.Path, Category = "Files", Path = file.Path, Icon = icon });
+            }
+
+            // 5. Final row: Search the web (opens default browser)
+            matches.Add(new LauncherResultItem
+            {
+                Title = $"Search the web for \"{query}\"",
+                Subtitle = "Opens in your default browser",
+                Category = "Web",
+                WebSearchUrl = "https://www.google.com/search?q=" + Uri.EscapeDataString(query),
+                Glyph = "\uE774"
+            });
 
             if (token.IsCancellationRequested) return;
 
@@ -346,19 +546,14 @@ public partial class QuickLauncherWindow : Window
             {
                 _results.Clear();
                 foreach (var m in matches) _results.Add(m);
-
-                ResultsGlassPanel.Visibility = _results.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                ResultsList.Visibility = Visibility.Visible;
                 if (_results.Count > 0) ResultsList.SelectedIndex = 0;
-                Dispatcher.BeginInvoke(SyncResultsLiquidGlass, System.Windows.Threading.DispatcherPriority.Loaded);
             });
         }
-        catch (OperationCanceledException)
-        {
-            // Superseded by newer keystroke.
-        }
+        catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            Logger.Warn($"Quick Launcher search error: {ex.Message}");
+            Logger.Warn($"Glass Search error: {ex.Message}");
         }
     }
 
@@ -381,7 +576,11 @@ public partial class QuickLauncherWindow : Window
         else if (e.Key == Key.Enter)
         {
             e.Handled = true;
-            ExecuteSelected();
+            bool runAsAdmin = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+            if (ResultsList.SelectedItem is LauncherResultItem selected)
+            {
+                LaunchEntry(selected, runAsAdmin);
+            }
         }
     }
 
@@ -392,38 +591,66 @@ public partial class QuickLauncherWindow : Window
         {
             row.IsSelected = true;
             e.Handled = true;
-            ExecuteSelected();
+            if (ResultsList.SelectedItem is LauncherResultItem selected)
+            {
+                LaunchEntry(selected, (Keyboard.Modifiers & ModifierKeys.Control) != 0);
+            }
         }
     }
 
-    private void ExecuteSelected()
+    private void OnOpenWindowsSearchClick(object sender, RoutedEventArgs e)
     {
-        if (ResultsList.SelectedItem is not LauncherResultItem item) return;
+        HideLauncher();
+        TaskbarHelper.OpenWindowsSearch();
+    }
 
+    private void LaunchEntry(LauncherResultItem item, bool runAsAdmin)
+    {
         try
         {
             if (item.MathResult is not null)
             {
                 System.Windows.Clipboard.SetText(item.MathResult);
+                SettingsService.ShowQuietToast($"Copied {item.MathResult}");
+                HideLauncher();
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(item.WebSearchUrl))
+            {
+                Process.Start(new ProcessStartInfo { FileName = item.WebSearchUrl, UseShellExecute = true });
                 HideLauncher();
                 return;
             }
 
             if (!string.IsNullOrWhiteSpace(item.Path))
             {
-                if (item.Path.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
+                ProcessStartInfo psi = item.Path.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)
+                    ? new ProcessStartInfo { FileName = "explorer.exe", Arguments = item.Path, UseShellExecute = true }
+                    : new ProcessStartInfo { FileName = item.Path, UseShellExecute = true };
+
+                if (runAsAdmin && !item.Path.StartsWith("ms-settings:", StringComparison.OrdinalIgnoreCase)
+                    && !item.Path.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
                 {
-                    Process.Start(new ProcessStartInfo { FileName = "explorer.exe", Arguments = item.Path, UseShellExecute = true });
+                    psi.Verb = "runas";
                 }
-                else
-                {
-                    Process.Start(new ProcessStartInfo { FileName = item.Path, UseShellExecute = true });
-                }
+
+                Process.Start(psi);
+
+                // Track in Recent list (top 6)
+                _recentItems.RemoveAll(r => string.Equals(r.Path, item.Path, StringComparison.OrdinalIgnoreCase));
+                _recentItems.Insert(0, item);
+                if (_recentItems.Count > 6) _recentItems.RemoveRange(6, _recentItems.Count - 6);
             }
+        }
+        catch (Win32Exception wex) when (wex.NativeErrorCode == 1223)
+        {
+            SettingsService.ShowQuietToast("Cancelled");
         }
         catch (Exception ex)
         {
-            Logger.Error($"Quick Launcher failed executing '{item.Title}'.", ex);
+            Logger.Error($"Glass Search failed executing '{item.Title}'.", ex);
+            SettingsService.ShowQuietToast($"Could not open {item.Title}");
         }
         finally
         {
@@ -442,7 +669,6 @@ internal static class SimpleMathEvaluator
         result = 0;
         if (string.IsNullOrWhiteSpace(input) || input.Length > 256) return false;
 
-        // Require at least one operator so plain numbers don't clutter app search
         bool hasOp = false;
         foreach (char c in input)
         {

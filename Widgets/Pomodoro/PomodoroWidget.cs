@@ -18,8 +18,8 @@ namespace GlassDock.Widgets.Pomodoro;
 /// </summary>
 public sealed class PomodoroWidget : IWidget
 {
-    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Color.FromArgb(0xCC, 0x22, 0x1A, 0x22));
-    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
+    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Colors.Transparent);
+    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Colors.Transparent);
     private static readonly SolidColorBrush TrackRingBrush = FreezeBrush(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF)); // White 15%
     private static readonly SolidColorBrush BreakBrush = FreezeBrush(Color.FromRgb(0x30, 0xD1, 0x58));
 

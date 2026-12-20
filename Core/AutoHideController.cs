@@ -23,6 +23,7 @@ internal sealed class AutoHideController : IDisposable
     private readonly uint _ownProcessId = (uint)Environment.ProcessId;
 
     private bool _enabled;
+    private bool _isSuspended;
     private bool _isHidden;
     private int _hideDelayTicks = 4;
     private int _hideGraceCounter;
@@ -63,14 +64,28 @@ internal sealed class AutoHideController : IDisposable
         _hideGraceCounter = 0;
         _revealCounter = 0;
 
-        if (enabled)
+        if (enabled && !_isSuspended)
         {
             _timer.Start();
         }
         else
         {
             _timer.Stop();
-            SetHiddenState(false);
+            if (!enabled) SetHiddenState(false);
+        }
+    }
+
+    public void SetSuspended(bool suspended)
+    {
+        if (_disposed || _isSuspended == suspended) return;
+        _isSuspended = suspended;
+        if (suspended)
+        {
+            _timer.Stop();
+        }
+        else if (_enabled)
+        {
+            _timer.Start();
         }
     }
 

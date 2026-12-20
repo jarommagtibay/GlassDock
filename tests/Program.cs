@@ -122,15 +122,16 @@ var thread = new Thread(() =>
 
         var frame = new WriteableBitmap(680, 148, 96, 96, PixelFormats.Bgr32, null);
         var frostedHost = (Grid)panel.Template.FindName("PART_FrostedLayers", panel);
+        var shaderHost = (Grid)panel.Template.FindName("PART_LiquidShaderHost", panel);
         for (int i = 0; i < 100; i++)
         {
             bool dark = i % 3 == 0;
             var cfg = new AppearanceConfig
             {
-                LiquidClarity = i % 2 == 0 ? 0.5 : 2.0,
+                GlassFrost = i % 2 == 0 ? 0.0 : 6.0,
+                GlassTransparency = 0.12,
                 LiquidRefraction = 1.15,
                 LiquidEdgeThickness = 0.45,
-                LiquidTint = 0.09,
                 LiquidHighlight = 1.0
             };
             var backdropFrame = new LiquidBackdropFrame(frame, dark ? Colors.White : Colors.Black,
@@ -139,17 +140,51 @@ var thread = new Thread(() =>
             panel.UpdateLiquidBackdrop(backdropFrame, cfg, dark);
             panel.Measure(bounds);
             panel.Arrange(new Rect(initial));
-            if (panel.DesiredSize != initial || image.Effect is not LiquidGlassShaderEffect effect ||
+            if (panel.DesiredSize != initial || shaderHost.Effect is not LiquidGlassShaderEffect effect ||
                 effect.RefractionStrength != cfg.LiquidRefraction || image.Source != frame ||
                 frostedHost.Visibility != Visibility.Collapsed) throw new Exception("Liquid Glass active state mismatch");
 
             panel.DisableLiquidGlass();
             panel.Measure(bounds);
-            if (panel.DesiredSize != initial || image.Source != null || image.Effect != null ||
+            if (panel.DesiredSize != initial || image.Source != null || shaderHost.Effect != null ||
                 host.Visibility != Visibility.Collapsed || frostedHost.Visibility != Visibility.Visible)
                 throw new Exception("Fallback transition mismatch");
         }
         Check(true, "100 Liquid Glass/fallback cycles hide frosted layers, preserve layout, and release backdrop");
+
+        // Step 1 Neutral Glassmorphism check: over a pure neutral gray (#808080) wallpaper,
+        // the rendered dock glass average RGB must stay strictly neutral (R, G, B within 3 levels of each other).
+        var neutralCfg = new AppearanceConfig();
+        byte[] grayPixels = new byte[412 * 68 * 4];
+        for (int p = 0; p < grayPixels.Length; p += 4)
+        {
+            grayPixels[p] = 0x80; grayPixels[p + 1] = 0x80; grayPixels[p + 2] = 0x80; grayPixels[p + 3] = 0xFF;
+        }
+        var grayBmp = BitmapSource.Create(412, 68, 96, 96, PixelFormats.Bgr32, null, grayPixels, 412 * 4);
+        grayBmp.Freeze();
+        var neutralPalette = ThemeService.BuildPalette(neutralCfg, forceDarkMode: true, forceQuality: GlassQuality.High);
+        ThemeService.ApplyToResources(panel.Resources, neutralPalette);
+        panel.Content = new Border { Width = 412, Height = 68, Background = Brushes.Transparent };
+        panel.EnableLiquidGlass(neutralCfg, isDarkMode: true);
+        panel.UpdateLiquidBackdrop(new LiquidBackdropFrame(grayBmp, Color.FromRgb(0x80, 0x80, 0x80), new Point(0, 0), new Size(1, 1), new Size(412, 68)), neutralCfg, true);
+        panel.Measure(bounds);
+        panel.Arrange(new Rect(new Size(412, 68)));
+        panel.UpdateLayout();
+        var rtb = new RenderTargetBitmap(412, 68, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(panel);
+        byte[] outPx = new byte[412 * 68 * 4];
+        rtb.CopyPixels(outPx, 412 * 4, 0);
+        long sR = 0, sG = 0, sB = 0, sN = 0;
+        for (int y = 12; y < 56; y++)
+        for (int x = 30; x < 382; x++)
+        {
+            int k = (y * 412 + x) * 4;
+            sB += outPx[k]; sG += outPx[k + 1]; sR += outPx[k + 2]; sN++;
+        }
+        int avgR = (int)(sR / sN), avgG = (int)(sG / sN), avgB = (int)(sB / sN);
+        int maxDelta = Math.Max(Math.Abs(avgR - avgG), Math.Max(Math.Abs(avgG - avgB), Math.Abs(avgR - avgB)));
+        Check(maxDelta <= 3, $"Neutral gray wallpaper check: avg RGB=({avgR},{avgG},{avgB}), maxDelta={maxDelta} <= 3");
+        panel.DisableLiquidGlass();
 
         // Step 1: Verify running dots follow dock-axis neighbor offset across Bottom, Left, and Right without lift/scale
         foreach (var edge in new[] { DockPosition.Bottom, DockPosition.Left, DockPosition.Right })
@@ -205,17 +240,18 @@ try
             live.Appearance.ShowInScreenshots &&
             live.EnabledWidgets.Contains("clock") && live.EnabledWidgets.Contains("quicksettings"),
             "Taskbar replacement first-run defaults");
-        foreach (var version in new[] { 1, 2, 3 })
+        foreach (var version in new[] { 1, 2, 3, 4 })
         {
-            var json = $$"""{"SchemaVersion":{{version}},"Appearance":{"GlassStyle":"Frosted","GlassQuality":"Low","ReducedTransparency":true},"PinnedApps":[{"TargetPath":"one.exe"},{"TargetPath":"one.exe","Arguments":"two"}]}""";
+            var json = $$"""{"SchemaVersion":{{version}},"Appearance":{"GlassStyle":"Frosted","GlassQuality":"Low","ReducedTransparency":true,"UniformIconPlates":true},"PinnedApps":[{"TargetPath":"one.exe"},{"TargetPath":"one.exe","Arguments":"two"}]}""";
             Check(await service.RestoreSnapshotAsync(json) && live.PinnedApps.Count == 2 &&
-                live.PinnedApps.All(p => p.Source == "user") && live.SchemaVersion == 4 &&
-                live.Appearance.GlassStyle == GlassStyleMode.LiquidGlass && !live.Appearance.ReducedTransparency,
-                $"Live v{version} Frosted migration to v4 LiquidGlass");
+                live.PinnedApps.All(p => p.Source == "user") && live.SchemaVersion == 5 &&
+                live.Appearance.GlassStyle == GlassStyleMode.LiquidGlass && !live.Appearance.ReducedTransparency &&
+                !live.Appearance.UniformIconPlates && live.Appearance.GlassTint == GlassTintMode.Neutral,
+                $"Live v{version} migration to v5 neutral LiquidGlass without icon plates");
         }
         var solidJson = """{"SchemaVersion":3,"Appearance":{"GlassStyle":"Solid"},"PinnedApps":[]}""";
-        Check(await service.RestoreSnapshotAsync(solidJson) && live.SchemaVersion == 4 &&
-            live.Appearance.GlassStyle == GlassStyleMode.LiquidGlass, "Legacy Solid migrates to LiquidGlass");
+        Check(await service.RestoreSnapshotAsync(solidJson) && live.SchemaVersion == 5 &&
+            live.Appearance.GlassStyle == GlassStyleMode.LiquidGlass, "Legacy Solid migrates to v5 LiquidGlass");
         var restoreTwoPins = """{"SchemaVersion":3,"PinnedApps":[{"TargetPath":"one.exe"},{"TargetPath":"one.exe","Arguments":"two"}]}""";
         Check(await service.RestoreSnapshotAsync(restoreTwoPins), "Restore two pins before reset test");
         var before = service.SerializeSnapshot();
@@ -262,7 +298,21 @@ try
         "Disconnected monitor Settings bounds fall back to centered screen");
     Check(SettingsWindow.SearchSettings("taskbar").Any(m => m.PageKey == "Dock") &&
         SettingsWindow.SearchSettings("refraction").Any(m => m.PageKey == "Look") &&
+        SettingsWindow.SearchSettings("performance").Any(m => m.PageKey == "Dock") &&
+        SettingsWindow.SearchSettings("tray").Any(m => m.PageKey == "Dock") &&
         SettingsWindow.SearchSettings("quit").Any(m => m.PageKey == "About"),
         "Cross-page Settings sidebar search finds matches across pages");
+
+    Check(reloaded.Appearance.Performance == PerformanceMode.Auto && !reloaded.Behavior.ShowTrayButton,
+        "Performance defaults to Auto and System Tray popup defaults OFF");
+
+    using var iconCache = new IconCacheService();
+    var trayResult = await SystemTrayEnumerationService.EnumerateAsync(iconCache);
+    Check(trayResult.MethodUsed is "ToolbarWindow32" or "UIAutomation" or "Unavailable",
+        $"System tray probe completed cleanly (method={trayResult.MethodUsed}, count={trayResult.Items.Count})");
+
+    using var suspendMon = new SuspendMonitorService(System.Windows.Threading.Dispatcher.CurrentDispatcher);
+    suspendMon.EvaluateNow();
+    Check(true, $"SuspendMonitorService evaluated cleanly (suspended={suspendMon.IsSuspended})");
 }
 finally { dir.Delete(true); }

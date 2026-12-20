@@ -43,8 +43,10 @@ public partial class DockWindow : Window
     private readonly AutoHideController _autoHideController;
     private readonly WidgetManager _widgetManager = new();
     private readonly DesktopBackdropCaptureService _liquidCaptureService;
+    private readonly SuspendMonitorService _suspendMonitor;
     private readonly GenieWindowEffectService? _genieEffectService;
     private bool _genieHooksAttached;
+    private bool _isSuspended;
     private readonly uint _taskbarCreatedMsg = NativeMethods.RegisterWindowMessage("TaskbarCreated");
     private readonly int _monitorIndex;
     private readonly bool _isPrimaryInstance;
@@ -124,6 +126,9 @@ public partial class DockWindow : Window
         _liquidCaptureService.FrameUpdated += OnLiquidBackdropFrameUpdated;
         _liquidCaptureService.CaptureFailed += OnLiquidBackdropFailed;
 
+        _suspendMonitor = new SuspendMonitorService(Dispatcher);
+        _suspendMonitor.SuspendedChanged += OnSuspendStateChanged;
+
         if (_isPrimaryInstance)
         {
             _genieEffectService = new GenieWindowEffectService(Dispatcher);
@@ -150,6 +155,7 @@ public partial class DockWindow : Window
 
         _themeService.ThemeChanged += OnThemeChanged;
         _runningAppsService.RunningAppsChanged += OnRunningAppsChanged;
+        _runningAppsService.ShellHostForegroundChanged += OnShellHostForegroundChanged;
         _autoHideController.HiddenStateChanged += OnAutoHideStateChanged;
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
     }
@@ -172,6 +178,11 @@ public partial class DockWindow : Window
 
             if (!_launcherHotkeyRegistered) Logger.Warn("Alt+Space unavailable. Use the dock menu for Quick Launcher.");
             RegisterSettingsHotkey();
+        }
+
+        if (_hwndSource is not null)
+        {
+            _suspendMonitor.Start(_hwndSource.Handle);
         }
     }
 
@@ -237,6 +248,12 @@ public partial class DockWindow : Window
             ApplyBehaviorSettings();
             _runningAppsService.Start();
             TrimWorkingSetOnce();
+
+            // Gentle delayed trim after JIT/PGO warmup so steady-state working set stays well under 100 MB
+            _ = Task.Delay(6000).ContinueWith(_ =>
+            {
+                if (!_isClosing) TrimWorkingSetOnce();
+            });
         }
         catch (Exception ex)
         {
@@ -356,6 +373,13 @@ public partial class DockWindow : Window
 
         // Liquid Glass is the only style; disable legacy Acrylic backdrop window
         _backdropWindow.SetAcrylicEnabled(false, palette.AcrylicTintColor);
+        _liquidCaptureService.SetPerformanceMode(_config.Appearance.Performance);
+
+        if (_isSuspended)
+        {
+            _liquidCaptureService.Stop();
+            return;
+        }
 
         string? systemFallback = GlassWindowHelper.GetAutomaticFallbackReason(_config.Appearance);
         if (systemFallback is null && !_isAutoHidden)
@@ -549,6 +573,10 @@ public partial class DockWindow : Window
         {
             Dispatcher.BeginInvoke(UpdateAppBarReservation);
         }
+        else if (msg == NativeMethods.WM_POWERBROADCAST)
+        {
+            _suspendMonitor.HandlePowerBroadcast(wParam, lParam);
+        }
         else if (msg == NativeMethods.WM_HOTKEY)
         {
             int id = wParam.ToInt32();
@@ -586,6 +614,7 @@ public partial class DockWindow : Window
         SearchButtonSlot.Visibility = _config.Behavior.ShowSearchButton ? Visibility.Visible : Visibility.Collapsed;
         TaskViewButtonSlot.Visibility = _config.Behavior.ShowTaskViewButton ? Visibility.Visible : Visibility.Collapsed;
         NotificationCenterSlot.Visibility = _config.Behavior.ShowNotificationCenterButton ? Visibility.Visible : Visibility.Collapsed;
+        TrayButtonSlot.Visibility = _config.Behavior.ShowTrayButton ? Visibility.Visible : Visibility.Collapsed;
 
         ApplyAppearanceProperties();
         ApplyDockOrientation();
@@ -794,6 +823,90 @@ public partial class DockWindow : Window
         if (sender is Grid slot) _animationController.UnregisterSlot(slot);
     }
 
+    private bool _startMenuOpen;
+    private bool _winSearchOpen;
+    private bool _quickLauncherOpen;
+    private bool _trayPopupOpen;
+
+    private void OnShellHostForegroundChanged(bool startOpen, bool searchOpen)
+    {
+        if (_isClosing) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            _startMenuOpen = startOpen;
+            _winSearchOpen = searchOpen;
+            StartSelectionPlate.Tag = _startMenuOpen;
+            SearchSelectionPlate.Tag = _quickLauncherOpen || _winSearchOpen;
+        });
+    }
+
+    private void OnShellButtonPressDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is Grid slot)
+        {
+            SetShellButtonPressed(slot, true);
+            PlayWhiteTapPulseOnElement(slot);
+        }
+    }
+
+    private void OnShellButtonPressUp(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is Grid slot) SetShellButtonPressed(slot, false);
+    }
+
+    private void OnShellButtonPressCancel(object sender, MouseEventArgs e)
+    {
+        if (sender is Grid slot) SetShellButtonPressed(slot, false);
+    }
+
+    private void SetShellButtonPressed(Grid slot, bool pressed)
+    {
+        if (ReferenceEquals(slot, StartButtonSlot)) StartSelectionPlate.Tag = pressed || _startMenuOpen;
+        else if (ReferenceEquals(slot, SearchButtonSlot)) SearchSelectionPlate.Tag = pressed || _quickLauncherOpen || _winSearchOpen;
+        else if (ReferenceEquals(slot, TaskViewButtonSlot)) TaskViewSelectionPlate.Tag = pressed;
+        else if (ReferenceEquals(slot, NotificationCenterSlot)) NotifSelectionPlate.Tag = pressed;
+        else if (ReferenceEquals(slot, TrayButtonSlot)) TraySelectionPlate.Tag = pressed || _trayPopupOpen;
+        else if (ReferenceEquals(slot, ShowDesktopSlot)) DesktopSelectionPlate.Tag = pressed;
+    }
+
+    private void OnDockItemPressDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: DockItemModel item } slot)
+        {
+            item.IsPressed = true;
+            PlayWhiteTapPulseOnElement(slot);
+        }
+    }
+
+    private void OnDockItemPressUp(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: DockItemModel item }) item.IsPressed = false;
+    }
+
+    private void OnDockItemPressCancel(object sender, MouseEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: DockItemModel item }) item.IsPressed = false;
+    }
+
+    private void OnWidgetPressDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: DockWidgetSlot slotModel } slotEl)
+        {
+            slotModel.IsPressed = true;
+            PlayWhiteTapPulseOnElement(slotEl);
+        }
+    }
+
+    private void OnWidgetPressUp(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: DockWidgetSlot slotModel }) slotModel.IsPressed = false;
+    }
+
+    private void OnWidgetPressCancel(object sender, MouseEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: DockWidgetSlot slotModel }) slotModel.IsPressed = false;
+    }
+
     private void OnStartButtonClick(object sender, MouseButtonEventArgs e)
     {
         e.Handled = true;
@@ -820,14 +933,7 @@ public partial class DockWindow : Window
     private void InvokeSearchAction()
     {
         _animationController.TriggerBounce(SearchButtonSlot);
-        if (_config.Behavior.SearchAction == SearchActionMode.WindowsSearch)
-        {
-            TaskbarHelper.OpenWindowsSearch();
-        }
-        else
-        {
-            ToggleQuickLauncher();
-        }
+        ToggleQuickLauncher();
     }
 
     private void OnTaskViewButtonClick(object sender, MouseButtonEventArgs e)
@@ -835,6 +941,48 @@ public partial class DockWindow : Window
         e.Handled = true;
         _animationController.TriggerBounce(TaskViewButtonSlot);
         TaskbarHelper.OpenTaskView();
+    }
+
+    private void OnTrayButtonClick(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        OpenTrayIconsPopup(TrayButtonSlot);
+    }
+
+    private void OnTrayButtonKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.Enter or Key.Space) { e.Handled = true; OpenTrayIconsPopup(TrayButtonSlot); }
+    }
+
+    private void OpenTrayIconsPopup(FrameworkElement anchor)
+    {
+        _animationController.TriggerBounce(TrayButtonSlot);
+        if (_activeWidgetPopup is not null && _activeWidgetPopup.OwnerWidgetId == "system-tray")
+        {
+            CloseActiveWidgetPopup();
+            return;
+        }
+
+        CloseActiveWidgetPopup();
+        HasActiveWidgetPopup = true;
+        _trayPopupOpen = true;
+        TraySelectionPlate.Tag = true;
+
+        WidgetPopupWindow? popupRef = null;
+        var view = TrayIconsPopupBuilder.CreateView(_iconCacheService, () => popupRef?.SafeClose());
+        popupRef = new WidgetPopupWindow("system-tray", "System Tray", view, () =>
+        {
+            _trayPopupOpen = false;
+            TraySelectionPlate.Tag = false;
+            if (ReferenceEquals(_activeWidgetPopup, null) || _activeWidgetPopup.OwnerWidgetId == "system-tray")
+            {
+                _activeWidgetPopup = null;
+                HasActiveWidgetPopup = false;
+            }
+        });
+
+        _activeWidgetPopup = popupRef;
+        popupRef.ShowAnchoredTo(anchor, _config.Behavior.Position);
     }
 
     private void OnNotificationCenterClick(object sender, MouseButtonEventArgs e)
@@ -1001,17 +1149,54 @@ public partial class DockWindow : Window
 
     private void PlayIconGlowRipple(DockItemModel item, bool isLaunchRipple)
     {
-        if (!GlassWindowHelper.AreAnimationsEnabled()) return;
         if (!_itemSlotElements.TryGetValue(item, out var slotEl) || !slotEl.IsLoaded) return;
-        if (FindDescendantByName(slotEl, "IconGlowRipple") is not FrameworkElement ripple) return;
+        PlayWhiteTapPulseOnElement(slotEl);
+    }
+
+    private bool IsBatterySaverVisualThrottle() =>
+        _config.Appearance.Performance == PerformanceMode.BatterySaver
+        || (_config.Appearance.Performance == PerformanceMode.Auto && GlassWindowHelper.IsBatterySaverActive());
+
+    private void OnSuspendStateChanged(bool suspended, string reason)
+    {
+        if (_isClosing || _isSuspended == suspended) return;
+        _isSuspended = suspended;
+
+        if (suspended)
+        {
+            Logger.Info($"Suspend mode ON ({reason}): pausing backdrop capture, animations, and timers.");
+            _liquidCaptureService.Stop();
+            _animationController.EndPointerHover();
+            DockPillBorder.ClearSpecularPointer();
+            _widgetManager.SetSuspended(true);
+            _runningAppsService.SetSuspended(true);
+            _autoHideController.SetSuspended(true);
+        }
+        else
+        {
+            Logger.Info("Suspend mode OFF: resuming dock services.");
+            _runningAppsService.SetSuspended(false);
+            _widgetManager.SetSuspended(false);
+            _autoHideController.SetSuspended(false);
+            ApplyTheme(_themeService.CurrentPalette);
+        }
+    }
+
+    /// <summary>
+    /// Uniform neutral soft white pulse (white 30% -> 0%, scale 1.0 -> 1.25, 300ms) for ALL dock items.
+    /// </summary>
+    private void PlayWhiteTapPulseOnElement(DependencyObject root)
+    {
+        if (!GlassWindowHelper.AreAnimationsEnabled() || IsBatterySaverVisualThrottle()) return;
+        if (FindPulseBorder(root) is not FrameworkElement ripple) return;
 
         var scale = ripple.RenderTransform as ScaleTransform ?? new ScaleTransform(1.0, 1.0);
         ripple.RenderTransform = scale;
 
-        var dur = TimeSpan.FromMilliseconds(isLaunchRipple ? 420 : 280);
+        var dur = TimeSpan.FromMilliseconds(300);
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
 
-        var fade = new DoubleAnimation(isLaunchRipple ? 0.55 : 0.42, 0.0, dur)
+        var fade = new DoubleAnimation(0.30, 0.0, dur)
         {
             EasingFunction = ease,
             FillBehavior = FillBehavior.Stop
@@ -1023,10 +1208,23 @@ public partial class DockWindow : Window
             scale.ScaleY = 1.0;
         };
 
-        double toScale = isLaunchRipple ? 1.48 : 1.24;
-        scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.88, toScale, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
-        scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.88, toScale, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.0, 1.25, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.0, 1.25, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
         ripple.BeginAnimation(OpacityProperty, fade);
+    }
+
+    private static FrameworkElement? FindPulseBorder(DependencyObject parent)
+    {
+        int count = VisualTreeHelper.GetChildrenCount(parent);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is FrameworkElement fe && fe.Name.StartsWith("IconGlowRipple", StringComparison.Ordinal))
+                return fe;
+            var nested = FindPulseBorder(child);
+            if (nested is not null) return nested;
+        }
+        return null;
     }
 
     private void OpenWindowPickerPopup(FrameworkElement anchor, DockItemModel item)
@@ -1064,8 +1262,10 @@ public partial class DockWindow : Window
             list.Children.Add(btn);
         }
 
+        item.IsPopupOpen = true;
         var popup = new WidgetPopupWindow(popupKey, $"{item.Name} ({item.Windows.Count})", list, () =>
         {
+            item.IsPopupOpen = false;
             if (ReferenceEquals(_activeWidgetPopup, null) || _activeWidgetPopup.OwnerWidgetId == popupKey)
             {
                 _activeWidgetPopup = null;
@@ -1214,17 +1414,29 @@ public partial class DockWindow : Window
     public void ToggleQuickLauncher()
     {
         if (_isClosing) return;
-        _quickLauncher ??= new QuickLauncherWindow(_config, _iconCacheService);
-        _quickLauncher.ToggleOpen();
+        if (_quickLauncher is null)
+        {
+            _quickLauncher = new QuickLauncherWindow(_config, _iconCacheService);
+            _quickLauncher.OpenStateChanged += open =>
+            {
+                if (_isClosing) return;
+                Dispatcher.BeginInvoke(() =>
+                {
+                    _quickLauncherOpen = open;
+                    SearchSelectionPlate.Tag = _quickLauncherOpen || _winSearchOpen;
+                });
+            };
+        }
+        _quickLauncher.ToggleOpen(DockPillBorder);
     }
 
     private void OnWidgetItemLoaded(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement slot) return;
         if (slot.ToolTip is ToolTip tip) tip.CustomPopupPlacementCallback = CenterToolTipAboveIcon;
-        if (slot.DataContext is not null && FindDescendantViewbox(slot) is { } vb)
+        if (slot.DataContext is not null && FindDescendantByName(slot, "WidgetVisualHost") is UIElement host)
         {
-            var (scale, translate) = AttachMutableTransforms(vb);
+            var (scale, translate) = AttachMutableTransforms(host);
             _animationController.RegisterSlot(slot.DataContext, slot, scale, translate);
             _animationController.RefreshSlotCenters(DockContentPanel);
         }
@@ -1261,6 +1473,7 @@ public partial class DockWindow : Window
         if (content is null) return;
 
         HasActiveWidgetPopup = true;
+        slot.IsPopupOpen = true;
         slot.SafeNotifyPopupOpened();
 
         WidgetPopupWindow? popup = null;
@@ -1277,6 +1490,7 @@ public partial class DockWindow : Window
             content,
             () =>
             {
+                slot.IsPopupOpen = false;
                 slot.Widget.Updated -= syncDecoration;
                 slot.SafeNotifyPopupClosed();
                 if (ReferenceEquals(_activeWidgetPopup, null) || _activeWidgetPopup.OwnerWidgetId == slot.Id)
@@ -1305,8 +1519,11 @@ public partial class DockWindow : Window
         WidgetPopupWindow? popupRef = null;
         var view = DownloadsStackPopup.CreateView(downloadsPath, _iconCacheService, () => popupRef?.SafeClose());
 
+        var dlItem = SystemItems.FirstOrDefault(s => s.Id == "system-downloads");
+        if (dlItem is not null) dlItem.IsPopupOpen = true;
         popupRef = new WidgetPopupWindow("stack-downloads", "Downloads", view, () =>
         {
+            if (dlItem is not null) dlItem.IsPopupOpen = false;
             if (ReferenceEquals(_activeWidgetPopup, null) || _activeWidgetPopup.OwnerWidgetId == "stack-downloads")
             {
                 _activeWidgetPopup = null;
@@ -1331,9 +1548,17 @@ public partial class DockWindow : Window
 
     private void OnDockPointerMove(object sender, MouseEventArgs e)
     {
+        if (_isSuspended) return;
         Point pos = e.GetPosition(DockContentPanel);
         _animationController.UpdatePointer(_config.Behavior.Position == DockPosition.Bottom ? pos.X : pos.Y, DockContentPanel);
-        DockPillBorder.UpdateSpecularPointer(e.GetPosition(DockPillBorder));
+        if (IsBatterySaverVisualThrottle())
+        {
+            DockPillBorder.ClearSpecularPointer();
+        }
+        else
+        {
+            DockPillBorder.UpdateSpecularPointer(e.GetPosition(DockPillBorder));
+        }
         _liquidCaptureService.SetPointerOver(true);
     }
 
@@ -1369,6 +1594,7 @@ public partial class DockWindow : Window
             {
                 matchedGroupKeys.Add(match.GroupKey);
                 pinned.IsRunning = true;
+                pinned.IsFocused = match.Windows.Any(w => w.IsFocused);
                 pinned.ProcessId = match.PrimaryProcessId;
                 pinned.ProcessName = match.ProcessName;
                 pinned.ActiveWindowHandle = match.ActiveWindowHandle;
@@ -1382,6 +1608,7 @@ public partial class DockWindow : Window
             {
                 bool wasRunning = pinned.IsRunning;
                 pinned.IsRunning = false;
+                pinned.IsFocused = false;
                 pinned.ProcessId = 0;
                 pinned.ActiveWindowHandle = IntPtr.Zero;
                 pinned.WindowCount = 0;
@@ -1425,6 +1652,7 @@ public partial class DockWindow : Window
             if (existing is not null)
             {
                 existing.IsRunning = true;
+                existing.IsFocused = group.Windows.Any(w => w.IsFocused);
                 existing.ProcessId = group.PrimaryProcessId;
                 existing.ProcessName = group.ProcessName;
                 existing.ActiveWindowHandle = group.ActiveWindowHandle;
@@ -1444,6 +1672,7 @@ public partial class DockWindow : Window
                     IsUwp = group.ExecutablePath.StartsWith("shell:"),
                     IsPinned = false,
                     IsRunning = true,
+                    IsFocused = group.Windows.Any(w => w.IsFocused),
                     Name = group.DisplayName,
                     TargetPath = group.ExecutablePath,
                     ProcessId = group.PrimaryProcessId,
@@ -1651,7 +1880,9 @@ public partial class DockWindow : Window
     {
         try
         {
-            GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
+            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
             using var proc = Process.GetCurrentProcess();
             NativeMethods.SetProcessWorkingSetSize(proc.Handle, new IntPtr(-1), new IntPtr(-1));
         }
@@ -1748,10 +1979,13 @@ public partial class DockWindow : Window
         if (_isPrimaryInstance) TaskbarHelper.RestoreAllTaskbars();
 
         _runningAppsService.RunningAppsChanged -= OnRunningAppsChanged;
+        _runningAppsService.ShellHostForegroundChanged -= OnShellHostForegroundChanged;
         _runningAppsService.Dispose();
         _liquidCaptureService.FrameUpdated -= OnLiquidBackdropFrameUpdated;
         _liquidCaptureService.CaptureFailed -= OnLiquidBackdropFailed;
         _liquidCaptureService.Dispose();
+        _suspendMonitor.SuspendedChanged -= OnSuspendStateChanged;
+        _suspendMonitor.Dispose();
         _animationController.Dispose();
         _themeService.ThemeChanged -= OnThemeChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;

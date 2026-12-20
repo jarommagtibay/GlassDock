@@ -29,6 +29,9 @@ public sealed class DockItemModel : INotifyPropertyChanged
     private ImageSource? _icon;
     private bool _isRunning;
     private bool _isPinned;
+    private bool _isFocused;
+    private bool _isPopupOpen;
+    private bool _isPressed;
     private bool _isTargetMissing;
     private int _badgeCount;
     private int _windowCount;
@@ -126,6 +129,50 @@ public sealed class DockItemModel : INotifyPropertyChanged
     public bool Dot1Visible => _isRunning && _windowCount >= 1;
     public bool Dot2Visible => _isRunning && _windowCount >= 2;
     public bool Dot3Visible => _isRunning && _windowCount >= 3;
+
+    public bool IsFocused
+    {
+        get => _isFocused;
+        set
+        {
+            if (_isFocused != value)
+            {
+                _isFocused = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsSelected));
+            }
+        }
+    }
+
+    public bool IsPopupOpen
+    {
+        get => _isPopupOpen;
+        set
+        {
+            if (_isPopupOpen != value)
+            {
+                _isPopupOpen = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsSelected));
+            }
+        }
+    }
+
+    public bool IsPressed
+    {
+        get => _isPressed;
+        set
+        {
+            if (_isPressed != value)
+            {
+                _isPressed = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsSelected));
+            }
+        }
+    }
+
+    public bool IsSelected => _isFocused || _isPopupOpen || _isPressed;
 
     public bool IsPinned
     {

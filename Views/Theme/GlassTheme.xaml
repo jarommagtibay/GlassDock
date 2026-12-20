@@ -48,49 +48,46 @@
     <SolidColorBrush x:Key="WarningBrush" Color="#FFFFD60A" />
     <SolidColorBrush x:Key="DangerBrush" Color="#FFFF453A" />
 
-    <!-- Default Dark Liquid Glass Tokens (updated dynamically at runtime for Light / Dark / High Contrast) -->
+    <!-- Default Pure Neutral Glassmorphism Tokens (R=G=B, zero blue bias) -->
     <LinearGradientBrush x:Key="GlassTintBrush" StartPoint="0,0" EndPoint="0,1">
-        <GradientStop Color="#731C1C24" Offset="0" />
-        <GradientStop Color="#99101016" Offset="1" />
+        <GradientStop Color="#1AFFFFFF" Offset="0" />
+        <GradientStop Color="#0FFFFFFF" Offset="1" />
     </LinearGradientBrush>
 
-    <LinearGradientBrush x:Key="GlassSaturationLiftBrush" StartPoint="0,1" EndPoint="0.85,0.15">
-        <GradientStop Color="#0F0A84FF" Offset="0" />
-        <GradientStop Color="#000A84FF" Offset="1" />
-    </LinearGradientBrush>
+    <SolidColorBrush x:Key="GlassSaturationLiftBrush" Color="#00000000" />
 
     <LinearGradientBrush x:Key="GlassSpecularBorderBrush" StartPoint="0,0" EndPoint="1,1">
-        <GradientStop Color="#73FFFFFF" Offset="0" />
-        <GradientStop Color="#0FFFFFFF" Offset="0.5" />
-        <GradientStop Color="#38FFFFFF" Offset="1" />
+        <GradientStop Color="#59FFFFFF" Offset="0" />
+        <GradientStop Color="#28FFFFFF" Offset="0.5" />
+        <GradientStop Color="#1AFFFFFF" Offset="1" />
     </LinearGradientBrush>
 
-    <SolidColorBrush x:Key="GlassOuterRimBrush" Color="#3D000000" />
+    <SolidColorBrush x:Key="GlassOuterRimBrush" Color="#20000000" />
 
     <LinearGradientBrush x:Key="GlassLensLineBrush" StartPoint="0,0" EndPoint="1,0">
         <GradientStop Color="#05FFFFFF" Offset="0" />
-        <GradientStop Color="#52FFFFFF" Offset="0.28" />
-        <GradientStop Color="#28FFFFFF" Offset="0.65" />
+        <GradientStop Color="#40FFFFFF" Offset="0.28" />
+        <GradientStop Color="#20FFFFFF" Offset="0.65" />
         <GradientStop Color="#05FFFFFF" Offset="1" />
     </LinearGradientBrush>
 
     <RadialGradientBrush x:Key="GlassSpecularArcBrush" GradientOrigin="0.5,0.15" Center="0.5,0.15" RadiusX="0.52" RadiusY="0.85">
-        <GradientStop Color="#5CFFFFFF" Offset="0" />
-        <GradientStop Color="#1EFFFFFF" Offset="0.45" />
+        <GradientStop Color="#4DFFFFFF" Offset="0" />
+        <GradientStop Color="#18FFFFFF" Offset="0.45" />
         <GradientStop Color="#00FFFFFF" Offset="1" />
     </RadialGradientBrush>
 
     <SolidColorBrush x:Key="GlassInnerGlowBrush" Color="#14FFFFFF" />
 
     <LinearGradientBrush x:Key="GlassTopSheenBrush" StartPoint="0,0" EndPoint="0,1">
-        <GradientStop Color="#1AFFFFFF" Offset="0" />
+        <GradientStop Color="#10FFFFFF" Offset="0" />
         <GradientStop Color="#00FFFFFF" Offset="1" />
     </LinearGradientBrush>
 
-    <sys:Double x:Key="GlassNoiseOpacity">0.035</sys:Double>
+    <sys:Double x:Key="GlassNoiseOpacity">0.0</sys:Double>
     <sys:Double x:Key="GlassEffectLayerOpacity">1.0</sys:Double>
-    <sys:Double x:Key="GlassAmbientShadowOpacity">0.40</sys:Double>
-    <sys:Double x:Key="GlassContactShadowOpacity">0.12</sys:Double>
+    <sys:Double x:Key="GlassAmbientShadowOpacity">0.20</sys:Double>
+    <sys:Double x:Key="GlassContactShadowOpacity">0.10</sys:Double>
 
     <!-- Text & Surface Interactive Tokens -->
     <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F2FFFFFF" />
@@ -112,6 +109,44 @@
     <SolidColorBrush x:Key="TooltipBackgroundBrush" Color="#CC14141C" />
     <SolidColorBrush x:Key="TooltipBorderBrush" Color="#45FFFFFF" />
     <SolidColorBrush x:Key="TooltipForegroundBrush" Color="#F2FFFFFF" />
+
+    <!-- Shared SelectionPlate (Step 2): neutral white 14% fill, 1px white 28% border, 120ms fade; visible ONLY when selected -->
+    <Style x:Key="SelectionPlateStyle" TargetType="{x:Type Border}">
+        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="Background" Value="#24FFFFFF" />
+        <Setter Property="BorderBrush" Value="#47FFFFFF" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Opacity" Value="0" />
+        <Setter Property="IsHitTestVisible" Value="False" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Style.Triggers>
+            <Trigger Property="Tag" Value="True">
+                <Trigger.EnterActions>
+                    <BeginStoryboard>
+                        <Storyboard>
+                            <DoubleAnimation Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.12" />
+                        </Storyboard>
+                    </BeginStoryboard>
+                </Trigger.EnterActions>
+                <Trigger.ExitActions>
+                    <BeginStoryboard>
+                        <Storyboard>
+                            <DoubleAnimation Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.12" />
+                        </Storyboard>
+                    </BeginStoryboard>
+                </Trigger.ExitActions>
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
+    <!-- Shared Neutral White Tap Pulse (white 30% -> 0%, scale 1.0 -> 1.25, 300ms) -->
+    <Style x:Key="TapPulseStyle" TargetType="{x:Type Border}">
+        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="Background" Value="#FFFFFFFF" />
+        <Setter Property="Opacity" Value="0" />
+        <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
+        <Setter Property="IsHitTestVisible" Value="False" />
+    </Style>
 
     <!-- ======================== TYPOGRAPHY STYLES ======================== -->
 

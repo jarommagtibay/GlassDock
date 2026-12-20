@@ -24,8 +24,8 @@ namespace GlassDock.Widgets.Media;
 /// </summary>
 public sealed class MediaWidget : IWidget
 {
-    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Color.FromArgb(0xCC, 0x18, 0x1C, 0x24));
-    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
+    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Colors.Transparent);
+    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Colors.Transparent);
     private static readonly SolidColorBrush EqBgBrush = FreezeBrush(Color.FromArgb(0xBA, 0x0C, 0x0E, 0x14));
 
     private readonly DockConfig _config;
@@ -43,6 +43,7 @@ public sealed class MediaWidget : IWidget
     private readonly DispatcherTimer _eqTimer;
     private int _eqPhase;
     private bool _eqAnimating;
+    private bool _isSuspended;
 
     // GSMTC state
     private GlobalSystemMediaTransportControlsSessionManager? _sessionManager;
@@ -851,6 +852,22 @@ public sealed class MediaWidget : IWidget
         var b = new SolidColorBrush(c);
         b.Freeze();
         return b;
+    }
+
+    public void SetSuspended(bool suspended)
+    {
+        if (_disposed || _isSuspended == suspended) return;
+        _isSuspended = suspended;
+        if (suspended)
+        {
+            _eqTimer.Stop();
+            _popupProgressTimer.Stop();
+        }
+        else
+        {
+            if (_eqAnimating && _isPlaying) _eqTimer.Start();
+            if (_isPopupOpen && _isPlaying) _popupProgressTimer.Start();
+        }
     }
 
     public void Dispose()

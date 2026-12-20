@@ -45,8 +45,10 @@
                     </StackPanel>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal">
-                        <Button x:Name="DarkModeBtn" Content="Dark Wallpaper" Style="{StaticResource GlassPrimaryButtonStyle}" Margin="0,0,8,0" Click="OnSwitchDarkClick" />
-                        <Button x:Name="LightModeBtn" Content="Light Wallpaper" Style="{StaticResource GlassSecondaryButtonStyle}" Click="OnSwitchLightClick" />
+                        <Button x:Name="DarkModeBtn" Content="Dark" Style="{StaticResource GlassPrimaryButtonStyle}" Margin="0,0,6,0" Click="OnSwitchDarkClick" />
+                        <Button x:Name="LightModeBtn" Content="Bright" Style="{StaticResource GlassSecondaryButtonStyle}" Margin="0,0,6,0" Click="OnSwitchLightClick" />
+                        <Button x:Name="ColorfulModeBtn" Content="Colorful" Style="{StaticResource GlassSecondaryButtonStyle}" Margin="0,0,6,0" Click="OnSwitchColorfulClick" />
+                        <Button x:Name="GrayModeBtn" Content="Neutral Gray" Style="{StaticResource GlassSecondaryButtonStyle}" Click="OnSwitchGrayClick" />
                     </StackPanel>
                 </Grid>
             </controls:GlassPanel>
@@ -147,16 +149,16 @@
                         <Slider x:Name="EdgeSlider" Minimum="0.15" Maximum="0.75" TickFrequency="0.02" IsSnapToTickEnabled="True" Value="0.45" Style="{StaticResource GlassSliderStyle}" Margin="0,0,0,6" ValueChanged="OnTuningSliderChanged" />
 
                         <Grid Margin="0,0,0,2">
-                            <TextBlock Text="Clarity (blur)" Style="{StaticResource GlassBodyTextStyle}" />
-                            <TextBlock x:Name="ClarityValText" Text="1.2 px" Style="{StaticResource GlassCaptionTextStyle}" HorizontalAlignment="Right" />
+                            <TextBlock Text="Frost (GPU blur)" Style="{StaticResource GlassBodyTextStyle}" />
+                            <TextBlock x:Name="ClarityValText" Text="6.0 px" Style="{StaticResource GlassCaptionTextStyle}" HorizontalAlignment="Right" />
                         </Grid>
-                        <Slider x:Name="ClaritySlider" Minimum="0" Maximum="3" TickFrequency="0.1" IsSnapToTickEnabled="True" Value="1.2" Style="{StaticResource GlassSliderStyle}" Margin="0,0,0,6" ValueChanged="OnTuningSliderChanged" />
+                        <Slider x:Name="ClaritySlider" Minimum="0" Maximum="16" TickFrequency="0.5" IsSnapToTickEnabled="True" Value="6.0" Style="{StaticResource GlassSliderStyle}" Margin="0,0,0,6" ValueChanged="OnTuningSliderChanged" />
 
                         <Grid Margin="0,0,0,2">
-                            <TextBlock Text="Tint" Style="{StaticResource GlassBodyTextStyle}" />
-                            <TextBlock x:Name="TintValText" Text="9%" Style="{StaticResource GlassCaptionTextStyle}" HorizontalAlignment="Right" />
+                            <TextBlock Text="Transparency" Style="{StaticResource GlassBodyTextStyle}" />
+                            <TextBlock x:Name="TintValText" Text="12%" Style="{StaticResource GlassCaptionTextStyle}" HorizontalAlignment="Right" />
                         </Grid>
-                        <Slider x:Name="TintSlider" Minimum="0" Maximum="0.30" TickFrequency="0.01" IsSnapToTickEnabled="True" Value="0.09" Style="{StaticResource GlassSliderStyle}" Margin="0,0,0,6" ValueChanged="OnTuningSliderChanged" />
+                        <Slider x:Name="TintSlider" Minimum="0" Maximum="0.60" TickFrequency="0.02" IsSnapToTickEnabled="True" Value="0.12" Style="{StaticResource GlassSliderStyle}" Margin="0,0,0,6" ValueChanged="OnTuningSliderChanged" />
 
                         <Grid Margin="0,0,0,2">
                             <TextBlock Text="Highlight" Style="{StaticResource GlassBodyTextStyle}" />

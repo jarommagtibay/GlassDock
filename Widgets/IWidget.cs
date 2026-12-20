@@ -47,4 +47,10 @@ public interface IWidget : IDisposable
     /// Called when the widget's popup closes (pause popup-only polling here).
     /// </summary>
     void OnPopupClosed() { }
+
+    /// <summary>
+    /// Called when GlassDock enters or leaves fullscreen/lock/display-off suspend mode.
+    /// Widgets should pause all background timers and animations while suspended.
+    /// </summary>
+    void SetSuspended(bool suspended) { }
 }

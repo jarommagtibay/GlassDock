@@ -302,6 +302,100 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
         });
     }
 
+    /// <summary>
+    /// Shows a quiet glass toast with an interactive action button (e.g. "Open Settings").
+    /// </summary>
+    public static void ShowActionToast(string message, string actionText, Action onAction)
+    {
+        Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            try
+            {
+                var label = new TextBlock
+                {
+                    Text = message,
+                    FontSize = 12.5,
+                    FontWeight = FontWeights.Medium,
+                    TextWrapping = TextWrapping.Wrap,
+                    MaxWidth = 360,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                label.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+
+                var actionBtn = new Button
+                {
+                    Content = actionText,
+                    Margin = new Thickness(14, 0, 0, 0),
+                    Padding = new Thickness(12, 6, 12, 6),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Cursor = System.Windows.Input.Cursors.Hand
+                };
+                actionBtn.SetResourceReference(FrameworkElement.StyleProperty, "GlassPillButtonStyle");
+
+                var row = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                row.Children.Add(label);
+                row.Children.Add(actionBtn);
+
+                var toast = new Window
+                {
+                    WindowStyle = WindowStyle.None,
+                    AllowsTransparency = true,
+                    Background = Brushes.Transparent,
+                    ShowInTaskbar = false,
+                    Topmost = true,
+                    ShowActivated = false,
+                    SizeToContent = SizeToContent.WidthAndHeight,
+                    Content = new Grid
+                    {
+                        Margin = new Thickness(24),
+                        Children =
+                        {
+                            new GlassPanel
+                            {
+                                CornerRadius = new CornerRadius(14),
+                                Padding = new Thickness(16, 10, 12, 10),
+                                Content = row
+                            }
+                        }
+                    }
+                };
+
+                var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(7.0) };
+                actionBtn.Click += (_, _) =>
+                {
+                    timer.Stop();
+                    if (toast.IsLoaded) toast.Close();
+                    try { onAction(); }
+                    catch (Exception ex) { Logger.Warn($"Toast action failed: {ex.Message}"); }
+                };
+
+                toast.Loaded += (_, _) =>
+                {
+                    var work = SystemParameters.WorkArea;
+                    toast.Left = work.Left + ((work.Width - toast.ActualWidth) / 2.0);
+                    toast.Top = work.Bottom - toast.ActualHeight - 92;
+                };
+
+                toast.Show();
+
+                timer.Tick += (_, _) =>
+                {
+                    timer.Stop();
+                    if (toast.IsLoaded) toast.Close();
+                };
+                timer.Start();
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"Could not display action toast: {ex.Message}");
+            }
+        });
+    }
+
     private static DockConfig? Parse(string json)
     {
         using var doc = JsonDocument.Parse(json, new JsonDocumentOptions
@@ -391,6 +485,15 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
                 config.Appearance.ReducedTransparency = false;
             }
 
+            if (config.SchemaVersion < 5)
+            {
+                // Schema v5: Neutral glassmorphism + selection-only plates (no always-visible boxes)
+                config.Appearance.UniformIconPlates = false;
+                config.Appearance.GlassTint = GlassTintMode.Neutral;
+                config.Appearance.MatchWindowsAccent = false;
+                config.Appearance.WallpaperAdaptiveTint = false;
+            }
+
             config.SchemaVersion = DockConfig.CurrentSchemaVersion;
             migrated = true;
         }
@@ -424,11 +527,17 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
         config.Appearance.ScreenEdgeMargin = Math.Clamp(config.Appearance.ScreenEdgeMargin, 0.0, 48.0);
         config.Appearance.BlurStrength = Math.Clamp(config.Appearance.BlurStrength, 0.25, 1.5);
         config.Appearance.TintStrength = Math.Clamp(config.Appearance.TintStrength, 0.5, 1.5);
+        config.Appearance.GlassTransparency = Math.Clamp(config.Appearance.GlassTransparency, 0.0, 0.60);
+        config.Appearance.GlassFrost = Math.Clamp(config.Appearance.GlassFrost, 0.0, 16.0);
         config.Appearance.LiquidRefraction = Math.Clamp(config.Appearance.LiquidRefraction, 0.0, 2.0);
         config.Appearance.LiquidEdgeThickness = Math.Clamp(config.Appearance.LiquidEdgeThickness, 0.15, 0.75);
         config.Appearance.LiquidClarity = Math.Clamp(config.Appearance.LiquidClarity, 0.0, 3.0);
-        config.Appearance.LiquidTint = Math.Clamp(config.Appearance.LiquidTint, 0.0, 0.30);
+        config.Appearance.LiquidTint = Math.Clamp(config.Appearance.LiquidTint, 0.0, 0.60);
         config.Appearance.LiquidHighlight = Math.Clamp(config.Appearance.LiquidHighlight, 0.0, 2.0);
+        if (string.IsNullOrWhiteSpace(config.Appearance.CustomGlassTintHex))
+        {
+            config.Appearance.CustomGlassTintHex = "#FFFFFF";
+        }
 
         config.Behavior.AutoHideDelaySeconds = Math.Clamp(config.Behavior.AutoHideDelaySeconds, 0.0, 1.0);
         if (string.IsNullOrWhiteSpace(config.Behavior.SettingsHotkey))

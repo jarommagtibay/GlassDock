@@ -16,8 +16,8 @@ public sealed class ClipboardWidget : IWidget
 {
     private const int MaxEntries = 15;
 
-    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Color.FromArgb(0xCC, 0x22, 0x28, 0x3A));
-    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
+    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Colors.Transparent);
+    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Colors.Transparent);
 
     private sealed record ClipboardEntry(string Text, DateTime CopiedAt);
 

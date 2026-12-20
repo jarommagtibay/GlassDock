@@ -237,7 +237,7 @@ internal static class LookPageBuilder
         customColorGrid.Children.Add(hexBox);
         stack.Children.Add(customColorGrid);
 
-        // 4. Liquid Glass Live Tuning Section (5 sliders + Reset to defaults)
+        // 4. Neutral Glassmorphism & Liquid Glass Tuning Section
         var lgHeader = new Grid { Margin = new Thickness(0, 2, 0, 8) };
         var lgTitle = new TextBlock { Text = "Liquid Glass", FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
         lgTitle.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
@@ -253,6 +253,10 @@ internal static class LookPageBuilder
         resetGlassBtn.Click += (_, _) =>
         {
             var def = new AppearanceConfig();
+            app.GlassTint = def.GlassTint;
+            app.CustomGlassTintHex = def.CustomGlassTintHex;
+            app.GlassTransparency = def.GlassTransparency;
+            app.GlassFrost = def.GlassFrost;
             app.LiquidRefraction = def.LiquidRefraction;
             app.LiquidEdgeThickness = def.LiquidEdgeThickness;
             app.LiquidClarity = def.LiquidClarity;
@@ -266,20 +270,86 @@ internal static class LookPageBuilder
         lgHeader.Children.Add(resetGlassBtn);
         stack.Children.Add(lgHeader);
 
+        // Glass tint selector: Neutral (default) / Follow accent / Custom color
+        var tintRow = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+        tintRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        tintRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var tintLbl = new TextBlock { Text = "Glass tint", FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
+        tintLbl.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+
+        var tintSegWrap = new Border { CornerRadius = new CornerRadius(11), Padding = new Thickness(3) };
+        tintSegWrap.SetResourceReference(Border.BackgroundProperty, "GlassSubtleFillBrush");
+        var tintSegStack = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var (mode, label) in new[] { (GlassTintMode.Neutral, "Neutral"), (GlassTintMode.FollowAccent, "Follow accent"), (GlassTintMode.Custom, "Custom") })
+        {
+            var captured = mode;
+            var rb = new RadioButton { Content = label, IsChecked = app.GlassTint == captured, GroupName = "GlassTintSeg" };
+            rb.SetResourceReference(FrameworkElement.StyleProperty, "GlassSegmentItemStyle");
+            rb.Checked += (_, _) =>
+            {
+                app.GlassTint = captured;
+                host.NotifyDockLive("Look", saveNow: true);
+                host.RefreshCurrentTab();
+            };
+            tintSegStack.Children.Add(rb);
+        }
+        tintSegWrap.Child = tintSegStack;
+        Grid.SetColumn(tintLbl, 0);
+        Grid.SetColumn(tintSegWrap, 1);
+        tintRow.Children.Add(tintLbl);
+        tintRow.Children.Add(tintSegWrap);
+        stack.Children.Add(tintRow);
+
+        if (app.GlassTint == GlassTintMode.Custom)
+        {
+            var customTintRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
+            var customLbl = new TextBlock { Text = "Custom glass hex", FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+            customLbl.SetResourceReference(FrameworkElement.StyleProperty, "GlassCaptionTextStyle");
+            var customBox = new TextBox
+            {
+                Text = app.CustomGlassTintHex,
+                Width = 96,
+                Padding = new Thickness(8, 4, 8, 4),
+                FontSize = 12,
+                BorderThickness = new Thickness(1)
+            };
+            customBox.SetResourceReference(TextBox.BackgroundProperty, "GlassSubtleFillBrush");
+            customBox.SetResourceReference(TextBox.BorderBrushProperty, "IconPlateBorderBrush");
+            customBox.SetResourceReference(TextBox.ForegroundProperty, "TextPrimaryBrush");
+            customBox.LostFocus += (_, _) =>
+            {
+                string v = customBox.Text.Trim();
+                if (!v.StartsWith('#')) v = "#" + v;
+                try
+                {
+                    if (ColorConverter.ConvertFromString(v) is Color)
+                    {
+                        app.CustomGlassTintHex = v.ToUpperInvariant();
+                        host.NotifyDockLive("Look", saveNow: true);
+                    }
+                }
+                catch { customBox.Text = app.CustomGlassTintHex; }
+            };
+            customTintRow.Children.Add(customLbl);
+            customTintRow.Children.Add(customBox);
+            stack.Children.Add(customTintRow);
+        }
+
+        AddLiveSlider(stack, "Transparency", 0.0, 0.60, 0.02, app.GlassTransparency, v => $"{Math.Round(v * 100)}%",
+            v => { app.GlassTransparency = Math.Round(v, 2); app.LiquidTint = app.GlassTransparency; NotifyThrottled(); },
+            () => host.NotifyDockLive("Look", saveNow: true));
+
+        AddLiveSlider(stack, "Frost", 0.0, 16.0, 0.5, app.GlassFrost, v => $"{v:F1} px",
+            v => { app.GlassFrost = Math.Round(v, 1); NotifyThrottled(); },
+            () => host.NotifyDockLive("Look", saveNow: true));
+
         AddLiveSlider(stack, "Refraction", 0.0, 2.0, 0.05, app.LiquidRefraction, v => $"{Math.Round(v * 100)}%",
             v => { app.LiquidRefraction = Math.Round(v, 2); NotifyThrottled(); },
             () => host.NotifyDockLive("Look", saveNow: true));
 
         AddLiveSlider(stack, "Edge thickness", 0.15, 0.75, 0.02, app.LiquidEdgeThickness, v => $"{Math.Round(v * 100)}%",
             v => { app.LiquidEdgeThickness = Math.Round(v, 2); NotifyThrottled(); },
-            () => host.NotifyDockLive("Look", saveNow: true));
-
-        AddLiveSlider(stack, "Clarity (blur)", 0.0, 3.0, 0.1, app.LiquidClarity, v => $"{v:F1} px",
-            v => { app.LiquidClarity = Math.Round(v, 1); NotifyThrottled(); },
-            () => host.NotifyDockLive("Look", saveNow: true));
-
-        AddLiveSlider(stack, "Tint", 0.0, 0.30, 0.01, app.LiquidTint, v => $"{Math.Round(v * 100)}%",
-            v => { app.LiquidTint = Math.Round(v, 2); NotifyThrottled(); },
             () => host.NotifyDockLive("Look", saveNow: true));
 
         AddLiveSlider(stack, "Highlight", 0.0, 2.0, 0.05, app.LiquidHighlight, v => $"{Math.Round(v * 100)}%",

@@ -19,6 +19,8 @@ public sealed class DockWidgetSlot : INotifyPropertyChanged, IDisposable
     private ImageSource? _icon;
     private string _glanceText = string.Empty;
     private UIElement? _dockVisual;
+    private bool _isPopupOpen;
+    private bool _isPressed;
     private bool _disposed;
 
     public string Id => _widget.Id;
@@ -63,6 +65,36 @@ public sealed class DockWidgetSlot : INotifyPropertyChanged, IDisposable
             }
         }
     }
+
+    public bool IsPopupOpen
+    {
+        get => _isPopupOpen;
+        set
+        {
+            if (_isPopupOpen != value)
+            {
+                _isPopupOpen = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsSelected));
+            }
+        }
+    }
+
+    public bool IsPressed
+    {
+        get => _isPressed;
+        set
+        {
+            if (_isPressed != value)
+            {
+                _isPressed = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsSelected));
+            }
+        }
+    }
+
+    public bool IsSelected => _isPopupOpen || _isPressed;
 
     public DockWidgetSlot(IWidget widget)
     {
@@ -226,6 +258,22 @@ public sealed class WidgetManager : IDisposable
         }
 
         return result;
+    }
+
+    public void SetSuspended(bool suspended)
+    {
+        if (_disposed) return;
+        foreach (var slot in _activeSlots.Values)
+        {
+            try
+            {
+                slot.Widget.SetSuspended(suspended);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error($"Widget '{slot.Id}' failed in SetSuspended({suspended}).", ex);
+            }
+        }
     }
 
     public void Dispose()

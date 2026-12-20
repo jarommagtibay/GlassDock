@@ -19,8 +19,8 @@ namespace GlassDock.Widgets.Weather;
 /// </summary>
 public sealed class WeatherWidget : IWidget
 {
-    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Color.FromArgb(0xCC, 0x1A, 0x30, 0x4E));
-    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
+    private static readonly SolidColorBrush TileBgBrush = FreezeBrush(Colors.Transparent);
+    private static readonly SolidColorBrush TileBorderBrush = FreezeBrush(Colors.Transparent);
     private static readonly LinearGradientBrush ClearTint = FreezeGradient(Color.FromArgb(0x38, 0x38, 0x98, 0xF8), Color.FromArgb(0x18, 0x0A, 0x5E, 0xB8));
     private static readonly LinearGradientBrush RainTint = FreezeGradient(Color.FromArgb(0x40, 0x47, 0x55, 0x69), Color.FromArgb(0x22, 0x1E, 0x29, 0x3B));
     private static readonly LinearGradientBrush NightTint = FreezeGradient(Color.FromArgb(0x46, 0x31, 0x2E, 0x81), Color.FromArgb(0x28, 0x1E, 0x1B, 0x4B));

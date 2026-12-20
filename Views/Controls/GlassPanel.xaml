@@ -20,20 +20,20 @@
                               IsHitTestVisible="False"
                               CacheMode="BitmapCache"
                               Visibility="{TemplateBinding ShowShadow, Converter={StaticResource GlassBoolToVis}}">
-                            <!-- Ambient Soft Shadow: blur 32, offset Y 10 -->
+                            <!-- Ambient Soft Shadow: (0, 8, 32, black 20%) -->
                             <Border CornerRadius="{TemplateBinding CornerRadius}"
                                     Background="#FF000000">
                                 <Border.Effect>
                                     <DropShadowEffect Color="Black"
                                                       BlurRadius="32"
-                                                      ShadowDepth="10"
+                                                      ShadowDepth="8"
                                                       Direction="270"
                                                       Opacity="{DynamicResource GlassAmbientShadowOpacity}"
                                                       RenderingBias="Performance" />
                                 </Border.Effect>
                             </Border>
 
-                            <!-- Tight Contact Shadow: blur 6, offset Y 2, black 12% -->
+                            <!-- Tight Contact Shadow: (0, 2, 6, black 10%) -->
                             <Border CornerRadius="{TemplateBinding CornerRadius}"
                                     Background="#FF000000">
                                 <Border.Effect>
@@ -47,17 +47,21 @@
                             </Border>
                         </Grid>
 
-                        <!-- Primary Liquid Glass Shader Backdrop (owns the whole glass body, bevel, dispersion, rim lights) -->
+                        <!-- Primary Liquid Glass Shader Backdrop (GPU BlurEffect frost inside + ps_3_0 refraction outside) -->
                         <Grid x:Name="PART_LiquidClipHost"
                               IsHitTestVisible="False"
                               Visibility="Collapsed">
                             <!-- Canvas measures to zero so backdrop bitmaps never alter dock/popup layout size -->
                             <Canvas>
-                                <Image x:Name="PART_LiquidBackdropImage"
-                                       Width="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
-                                       Height="{Binding ActualHeight, RelativeSource={RelativeSource TemplatedParent}}"
-                                       Stretch="Fill"
-                                       RenderOptions.BitmapScalingMode="Linear" />
+                                <Grid x:Name="PART_LiquidShaderHost"
+                                      Width="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
+                                      Height="{Binding ActualHeight, RelativeSource={RelativeSource TemplatedParent}}">
+                                    <Image x:Name="PART_LiquidBackdropImage"
+                                           Width="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
+                                           Height="{Binding ActualHeight, RelativeSource={RelativeSource TemplatedParent}}"
+                                           Stretch="Fill"
+                                           RenderOptions.BitmapScalingMode="Linear" />
+                                </Grid>
                             </Canvas>
                         </Grid>
 
@@ -115,12 +119,19 @@
                             </Canvas>
                         </Grid>
 
-                        <!-- Subtle thin outer specular edge -->
+                        <!-- Faint inner 1px white 8% border just inside the outer glass rim -->
+                        <Border Margin="1"
+                                CornerRadius="{TemplateBinding InnerCornerRadius}"
+                                BorderThickness="1"
+                                BorderBrush="{DynamicResource GlassInnerGlowBrush}"
+                                SnapsToDevicePixels="True"
+                                IsHitTestVisible="False" />
+
+                        <!-- Subtle thin outer specular edge (1px white 35% -> 10%) -->
                         <Border x:Name="PART_SpecularEdge"
                                 CornerRadius="{TemplateBinding CornerRadius}"
                                 BorderThickness="1"
                                 BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
-                                Opacity="0.72"
                                 SnapsToDevicePixels="True"
                                 IsHitTestVisible="False" />
 
