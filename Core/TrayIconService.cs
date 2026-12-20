@@ -43,14 +43,35 @@ public sealed class TrayIconService : IDisposable
                 Width = 0,
                 Height = 0,
                 WindowStyle = 0,
-                ParentWindow = new IntPtr(-3) // HWND_MESSAGE
+                ParentWindow = IntPtr.Zero
             };
 
             _messageWindow = new HwndSource(p);
             _messageWindow.AddHook(WndProc);
 
-            // Standard crisp Windows application icon (IDI_APPLICATION = 32512)
-            IntPtr hIcon = NativeMethods.LoadIcon(IntPtr.Zero, new IntPtr(32512));
+            AddIcon();
+        }
+        catch (Exception ex) { Logger.Warn(ex.Message); }
+    }
+
+    private readonly uint _taskbarCreated = NativeMethods.RegisterWindowMessage("TaskbarCreated");
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint ExtractIconEx(string path, int index, IntPtr[]? large, IntPtr[] small, uint count);
+
+    private IntPtr _icon;
+
+    private void AddIcon()
+    {
+        if (_messageWindow == null || _disposed) return;
+        try
+        {
+            if (_icon == IntPtr.Zero && Environment.ProcessPath is string path)
+            {
+                var icons = new IntPtr[1];
+                if (ExtractIconEx(path, 0, null, icons, 1) == 1) _icon = icons[0];
+            }
+            IntPtr hIcon = _icon != IntPtr.Zero ? _icon : NativeMethods.LoadIcon(IntPtr.Zero, new IntPtr(32512));
 
             var data = new NativeMethods.NOTIFYICONDATA
             {
@@ -64,6 +85,7 @@ public sealed class TrayIconService : IDisposable
             };
 
             _added = NativeMethods.Shell_NotifyIcon(NativeMethods.NIM_ADD, ref data);
+            if (!_added) Logger.Warn("Could not add tray icon.");
         }
         catch (Exception ex)
         {
@@ -73,9 +95,10 @@ public sealed class TrayIconService : IDisposable
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (_taskbarCreated != 0 && msg == _taskbarCreated) AddIcon();
         if (msg == NativeMethods.WM_TRAYICON && !_disposed)
         {
-            int mouseMsg = lParam.ToInt32() & 0xFFFF;
+            int mouseMsg = (int)(lParam.ToInt64() & 0xFFFF);
             if (mouseMsg is NativeMethods.WM_LBUTTONDBLCLK or NativeMethods.WM_LBUTTONUP)
             {
                 handled = true;
@@ -116,6 +139,7 @@ public sealed class TrayIconService : IDisposable
                 hwnd,
                 IntPtr.Zero);
 
+            NativeMethods.PostMessage(hwnd, 0, IntPtr.Zero, IntPtr.Zero);
             switch (cmd)
             {
                 case CmdSettings:
@@ -165,6 +189,7 @@ public sealed class TrayIconService : IDisposable
 
         if (_messageWindow is not null)
         {
+            if (_icon != IntPtr.Zero) NativeMethods.DestroyIcon(_icon);
             _messageWindow.RemoveHook(WndProc);
             _messageWindow.Dispose();
             _messageWindow = null;

@@ -8,13 +8,8 @@ using System.Windows.Media.Effects;
 namespace GlassDock.Core;
 
 /// <summary>
-/// Tier B Apple Liquid Glass (iOS 26 / macOS 26 Tahoe style) WPF HLSL ps_3_0 ShaderEffect.
-/// Compiles once at runtime via system d3dcompiler_47.dll into a cached PixelShader:
-/// - Smooth 9-tap Gaussian blur over the 1/4-res downsampled desktop capture
-/// - Rounded-rectangle SDF edge refraction (strongest at curved glass rim, zero in flat center)
-/// - Subtle ~1px chromatic aberration along the refracted rim
-/// - Saturation (+18%) and luminance lift inside the glass + curved Fresnel inner-edge light
-/// - Smoothly animated adaptive tint blend
+/// Refracts a prefiltered desktop capture through a rounded glass edge.
+/// Compiles once via d3dcompiler_47.dll and caches the ps_3_0 shader.
 /// Falls back cleanly (IsSupported == false) if d3dcompiler_47.dll or ps_3_0 fails.
 /// </summary>
 public sealed class LiquidGlassShaderEffect : ShaderEffect
@@ -154,40 +149,41 @@ public sealed class LiquidGlassShaderEffect : ShaderEffect
                 ? (sgn * (cornerVec / cornerLen))
                 : ((q.x > q.y) ? float2(sgn.x, 0.0) : float2(0.0, sgn.y));
 
-            // Curved lens rim band (strongest right at the perimeter, zero in flat interior)
-            float rimWidth = clamp(r * 0.85, 10.0, 18.0);
-            float rim = 1.0 - smoothstep(0.0, rimWidth, distFromEdge);
-            float rimCurve = rim * rim;
+            // Circular bevel. Refract a perpendicular viewing ray into glass
+            // (n = 1.5), then intersect the ray with the backdrop plane.
+            float band = min(r, 22.0);
+            float sinTheta = saturate(1.0 - distFromEdge / band);
+            float cosTheta = sqrt(saturate(1.0 - sinTheta * sinTheta));
+            float3 ray = refract(float3(0, 0, -1), float3(normal * sinTheta, cosTheta), 0.666667);
+            float depth = band * (0.85 + 0.45 * cosTheta);
+            float2 bend = ray.xy * (depth / max(0.1, -ray.z)) * RefractionStrength;
+            float2 samplePos = uv + (bend - p * 0.015 * RefractionStrength) * invRes;
+            float2 inset = 0.5 * invRes;
+            samplePos = clamp(samplePos, inset, 1.0 - inset);
 
-            // Convex glass lens refraction displacement
-            float refractPx = RefractionStrength * 9.0 * rimCurve;
-            float2 refractUv = clamp(uv - normal * (refractPx * invRes), 0.002, 0.998);
+            // Keep the transmitted color continuous as the bevel flattens.
+            float3 glass = sampleBlurred(samplePos, invRes * BlurRadius * 2.0);
+            float2 split = bend * invRes * 0.047;
+            float3 dispersed = float3(tex2D(input, samplePos - split).r, glass.g,
+                                      tex2D(input, samplePos + split).b);
+            glass = lerp(glass, dispersed, sinTheta * saturate(RefractionStrength));
+            float luma = dot(glass, float3(0.2126, 0.7152, 0.0722));
+            glass = lerp(luma.xxx, glass, 1.32);
 
-            // Soft optical blur scaled by BlurRadius
-            float2 blurStep = max(1.0, BlurRadius * 4.2) * invRes;
-            float3 glassRgb = sampleBlurred(refractUv, blurStep);
+            // Local contrast protection for mixed light/dark backgrounds.
+            float dark = 1.0 - step(0.5, TintColor.g);
+            float conflict = lerp(1.0 - luma, luma, dark);
+            float tint = max(TintColor.a, smoothstep(0.30, 0.95, conflict) * 0.69);
+            tint += (1.0 - saturate(RefractionStrength)) * 0.22;
+            float3 body = lerp(glass, TintColor.rgb, saturate(tint));
 
-            // Subtle ~1.2px RGB chromatic aberration strictly on the refracted rim
-            float2 caShift = normal * (1.35 * rimCurve * RefractionStrength) * invRes;
-            float rimR = tex2D(input, clamp(refractUv + caShift, 0.002, 0.998)).r;
-            float rimB = tex2D(input, clamp(refractUv - caShift, 0.002, 0.998)).b;
-            float caMix = rimCurve * 0.55;
-            glassRgb.r = lerp(glassRgb.r, rimR, caMix);
-            glassRgb.b = lerp(glassRgb.b, rimB, caMix);
-
-            // Vibrancy (saturation +18%) and crisp glass brightness lift (+5%)
-            float luma = dot(glassRgb, float3(0.299, 0.587, 0.114));
-            glassRgb = lerp(float3(luma, luma, luma), glassRgb, 1.18);
-            glassRgb = saturate(glassRgb * 1.05 + float3(0.015, 0.015, 0.018));
-
-            // Curved Fresnel inner rim highlight (top-left lit glass edge)
-            float lightBias = saturate(dot(-normal, normalize(float2(0.55, 0.83))) * 0.5 + 0.5);
-            float fresnel = pow(rim, 3.0) * (0.10 + 0.16 * lightBias);
-            glassRgb = saturate(glassRgb + fresnel);
-
-            // Adaptive tint blend (smoothly animated on CPU over 300ms)
-            float3 finalRgb = lerp(glassRgb, TintColor.rgb, saturate(TintColor.a));
-            return float4(finalRgb, 1.0);
+            // Narrow grazing reflection, with a darker return just inside it.
+            float facing = dot(normal, float2(-0.6, -0.8));
+            float glint = pow(abs(facing), 4.0) * (0.28 + 0.15 * facing);
+            float rim = exp2(-distFromEdge * 1.55);
+            float shoulder = sinTheta * sinTheta * (1.0 - rim);
+            float light = rim * glint + shoulder * (0.085 * facing - 0.038);
+            return float4(saturate(body + light * RefractionStrength), 1.0);
         }
         """;
 

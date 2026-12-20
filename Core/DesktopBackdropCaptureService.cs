@@ -8,22 +8,15 @@ using System.Windows.Threading;
 namespace GlassDock.Core;
 
 /// <summary>
-/// Captures the desktop region directly behind a GlassPanel (Dock or Settings sidebar)
-/// at 1/4 resolution for Tier B Apple Liquid Glass refraction:
-/// - Excludes the owner window from capture via SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)
-///   to prevent feedback loops or flicker.
-/// - Reuses a single GDI DIBSection + WriteableBitmap (zero per-frame allocations).
-/// - Adaptive cadence: ~16 fps while pixels behind the surface are changing,
-///   automatically dropping to low-power 2.5 fps hash-only polling when idle
-///   (skipping WPF bitmap uploads when pixels are unchanged so idle CPU stays &lt; 1%).
-/// - Stops completely when auto-hidden, closed, or on Battery Saver.
+/// Samples the desktop behind a capture-excluded window. Unchanged frames
+/// skip both the diffusion filter and the WPF upload.
 /// </summary>
 internal sealed class DesktopBackdropCaptureService : IDisposable
 {
     private const int ActiveIntervalMs = 80;  // ~12.5 fps while background is changing
     private const int IdleIntervalMs = 1500;  // Ultra-lightweight idle check while desktop is static
     private const int IdleFrameThreshold = 4;
-    private const int ColorOnColorMode = 3;   // Fast deterministic GDI downscale (no halftone dither)
+    private const int HalftoneMode = 4;   // Average adjacent pixels to reduce shimmer on text.
     private const int ProbeCount = 64;        // 64 evenly-spaced probes for noise-tolerant change detection
 
     private readonly Window _ownerWindow;
@@ -47,6 +40,9 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
     private bool _isRunning;
     private bool _disposed;
 
+    private byte[] _scratch = [];
+    public double DiffusionDip { get; set; }
+
     public bool IsRunning => _isRunning;
 
     public event Action<BitmapSource, Color>? FrameUpdated;
@@ -66,10 +62,56 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
         _timer.Tick += OnCaptureTick;
     }
 
+    // Three separable boxes approximate a Gaussian. Sliding sums keep cost
+    // independent of blur strength, with replicated edges to avoid black halos.
+    internal static void Diffuse(byte[] pixels, byte[] scratch, int width, int height, int rx, int ry)
+    {
+        for (int pass = 0; pass < 3; pass++)
+        {
+            BlurLines(pixels, scratch, width, height, 4, width * 4, rx);
+            BlurLines(scratch, pixels, height, width, width * 4, 4, ry);
+        }
+    }
+
+    private static void BlurLines(byte[] src, byte[] dst, int length, int lines, int stride, int pitch, int radius)
+    {
+        int divisor = 2 * radius + 1;
+        for (int line = 0; line < lines; line++)
+        {
+            int start = line * pitch;
+            int b = radius, g = radius, r = radius; // round to nearest
+            for (int i = -radius; i <= radius; i++)
+            {
+                int k = start + Math.Clamp(i, 0, length - 1) * stride;
+                b += src[k];
+                g += src[k + 1];
+                r += src[k + 2];
+            }
+            for (int i = 0; i < length; i++)
+            {
+                int k = start + i * stride;
+                dst[k] = (byte)(b / divisor);
+                dst[k + 1] = (byte)(g / divisor);
+                dst[k + 2] = (byte)(r / divisor);
+                dst[k + 3] = 255;
+                int add = start + Math.Min(i + radius + 1, length - 1) * stride;
+                int remove = start + Math.Max(i - radius, 0) * stride;
+                b += src[add] - src[remove];
+                g += src[add + 1] - src[remove + 1];
+                r += src[add + 2] - src[remove + 2];
+            }
+        }
+    }
+
     public bool TryStart()
     {
         if (_disposed) return false;
-        if (_isRunning) return true;
+        if (_isRunning)
+        {
+            _hasLastProbes = false;
+            WakeActiveCadence();
+            return true;
+        }
 
         if (!LiquidGlassShaderEffect.IsSupported
             || GlassWindowHelper.IsBatterySaverActive()
@@ -99,7 +141,7 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
 
         // Capture first frame immediately
         CaptureOnce();
-        return true;
+        return _isRunning;
     }
 
     public void Stop()
@@ -153,9 +195,9 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
         int srcH = rect.Height;
         if (srcW < 8 || srcH < 8) return;
 
-        // Compact 1/6-resolution capture (~100x12 px for dock -> tiny bandwidth, smooth after 9-tap shader blur)
-        int dstW = Math.Clamp(srcW / 6, 16, 280);
-        int dstH = Math.Clamp(srcH / 6, 12, 160);
+        // Retain edge detail on the dock while bounding the cost of larger surfaces.
+        int dstW = Math.Clamp(srcW / 3, 16, 400);
+        int dstH = Math.Clamp(srcH / 3, 12, 260);
 
         IntPtr screenDc = IntPtr.Zero;
         try
@@ -169,7 +211,7 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
             screenDc = NativeMethods.GetDC(IntPtr.Zero);
             if (screenDc == IntPtr.Zero) return;
 
-            NativeMethods.SetStretchBltMode(_memDc, ColorOnColorMode);
+            NativeMethods.SetStretchBltMode(_memDc, HalftoneMode);
             bool ok = NativeMethods.StretchBlt(
                 _memDc, 0, 0, dstW, dstH,
                 screenDc, rect.Left, rect.Top, srcW, srcH,
@@ -236,11 +278,11 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
                 _timer.Interval = TimeSpan.FromMilliseconds(ActiveIntervalMs);
             }
 
-            // Ensure alpha channel is fully opaque (0xFF) for clean WPF composition
-            for (int i = 3; i < byteCount; i += 4)
-            {
-                _pixelBuffer[i] = 255;
-            }
+            var dpi = VisualTreeHelper.GetDpi(_ownerWindow);
+            if (_scratch.Length < byteCount) _scratch = new byte[byteCount];
+            Diffuse(_pixelBuffer, _scratch, dstW, dstH,
+                Math.Max(1, (int)Math.Round(DiffusionDip * dpi.DpiScaleX * dstW / srcW)),
+                Math.Max(1, (int)Math.Round(DiffusionDip * dpi.DpiScaleY * dstH / srcH)));
 
             _writeableBitmap.WritePixels(new Int32Rect(0, 0, dstW, dstH), _pixelBuffer, dstW * 4, 0);
 

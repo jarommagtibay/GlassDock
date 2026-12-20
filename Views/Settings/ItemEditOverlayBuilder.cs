@@ -171,7 +171,8 @@ internal static class ItemEditOverlayBuilder
         });
         targetBox.TextChanged += (_, _) =>
         {
-            item.TargetPath = targetBox.Text;
+            if (string.IsNullOrWhiteSpace(targetBox.Text)) return;
+            item.TargetPath = targetBox.Text.Trim();
             item.Type = SettingsService.InferItemType(item.TargetPath, item.IsUwp);
             RefreshPreview();
             host.NotifyDockLive("Items");

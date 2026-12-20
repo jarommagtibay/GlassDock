@@ -95,9 +95,9 @@ internal sealed class AutoHideController : IDisposable
 
                 bool atEdge = pos switch
                 {
-                    DockPosition.Left => cursor.X <= mon.Left + EdgeTriggerPx && cursor.Y >= mon.Top && cursor.Y <= mon.Bottom,
-                    DockPosition.Right => cursor.X >= mon.Right - EdgeTriggerPx && cursor.Y >= mon.Top && cursor.Y <= mon.Bottom,
-                    _ => cursor.Y >= mon.Bottom - EdgeTriggerPx && cursor.X >= mon.Left && cursor.X <= mon.Right
+                    DockPosition.Left => cursor.X >= mon.Left && cursor.X <= mon.Left + EdgeTriggerPx && cursor.Y >= mon.Top && cursor.Y <= mon.Bottom,
+                    DockPosition.Right => cursor.X < mon.Right && cursor.X >= mon.Right - EdgeTriggerPx && cursor.Y >= mon.Top && cursor.Y <= mon.Bottom,
+                    _ => cursor.Y < mon.Bottom && cursor.Y >= mon.Bottom - EdgeTriggerPx && cursor.X >= mon.Left && cursor.X <= mon.Right
                 };
 
                 if (atEdge)

@@ -54,6 +54,8 @@
     <!-- 36px left/right + 24px top + 42px bottom shadow padding around the 760x520 Liquid Glass surface -->
     <Grid Margin="36,24,36,42" Background="Transparent">
         <controls:GlassPanel x:Name="ShellGlassPanel"
+                             MouseMove="OnSidebarMouseMove"
+                             MouseLeave="OnSidebarMouseLeave"
                              Width="760"
                              Height="520"
                              CornerRadius="{StaticResource RadiusPopup}"
@@ -64,14 +66,13 @@
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
 
-                <!-- Left Sidebar (subtle glass sidebar; uses Tier B Liquid Glass when Clear style is active) -->
-                <controls:GlassPanel x:Name="SidebarGlassPanel"
-                                     Grid.Column="0"
-                                     ShowShadow="False"
+                <!-- Sidebar shares the shell backdrop -->
+                <Border Grid.Column="0"
+                                     Background="#0CFFFFFF"
+                                     BorderThickness="0,0,1,0"
+                                     BorderBrush="#22FFFFFF"
                                      CornerRadius="20,0,0,20"
-                                     Padding="12,18,12,14"
-                                     MouseMove="OnSidebarMouseMove"
-                                     MouseLeave="OnSidebarMouseLeave">
+                                     Padding="12,18,12,14">
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
@@ -129,7 +130,7 @@
                                    Style="{StaticResource GlassCaptionTextStyle}"
                                    Margin="10,0,0,0" />
                     </Grid>
-                </controls:GlassPanel>
+                </Border>
 
                 <!-- Right Content Area + Overlays (Add Sheet, Edit Popup, Undo Toast, Drop Overlay) -->
                 <Grid Grid.Column="1" ClipToBounds="True">

@@ -21,7 +21,6 @@ namespace GlassDock.Services;
 public sealed class IconCacheService : IDisposable
 {
     private const int DefaultExtractSizePx = 96;
-    private static readonly HttpClient FaviconHttp = new() { Timeout = TimeSpan.FromSeconds(5) };
 
     private readonly ConcurrentDictionary<string, ImageSource> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly BlockingCollection<IconWorkItem> _queue = new();
@@ -86,13 +85,8 @@ public sealed class IconCacheService : IDisposable
         // 3. Website favicon
         if (itemType == DockItemType.Website && !string.IsNullOrWhiteSpace(targetPath))
         {
-            string key = $"favicon|{targetPath.Trim()}";
-            if (_cache.TryGetValue(key, out var cachedFav)) return cachedFav;
-
-            var fav = await TryLoadWebsiteFaviconAsync(targetPath.Trim()).ConfigureAwait(false);
-            var resolved = fav ?? CreateGlyphTileIcon("\uE774", displayName); // Globe fallback
-            _cache[key] = resolved;
-            return resolved;
+            // Pinned hostnames may be private. Never disclose them to a favicon service.
+            return CreateGlyphTileIcon("\uE774", displayName);
         }
 
         // 4. Shell shortcuts (ms-settings:...) get crisp Fluent glyphs when no explicit IconPath is provided
@@ -138,33 +132,6 @@ public sealed class IconCacheService : IDisposable
         }
     }
 
-    private static async Task<ImageSource?> TryLoadWebsiteFaviconAsync(string url)
-    {
-        try
-        {
-            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return null;
-            if (uri.Scheme is not ("http" or "https")) return null;
-
-            string favUrl = $"https://www.google.com/s2/favicons?sz=64&domain={Uri.EscapeDataString(uri.Host)}";
-            byte[] bytes = await FaviconHttp.GetByteArrayAsync(favUrl).ConfigureAwait(false);
-            if (bytes.Length < 32) return null;
-
-            using var ms = new MemoryStream(bytes);
-            var bmp = new BitmapImage();
-            bmp.BeginInit();
-            bmp.CacheOption = BitmapCacheOption.OnLoad;
-            bmp.DecodePixelWidth = 64;
-            bmp.StreamSource = ms;
-            bmp.EndInit();
-            bmp.Freeze();
-            return bmp;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
     private static string ResolveSettingsGlyph(string uri)
     {
         string lower = uri.ToLowerInvariant();
@@ -190,7 +157,7 @@ public sealed class IconCacheService : IDisposable
             Color.FromRgb(0x32, 0xAD, 0xE6)
         ];
 
-        Color baseColor = palette[Math.Abs(hash) % palette.Length];
+        Color baseColor = palette[(hash & int.MaxValue) % palette.Length];
         Color topColor = Color.FromRgb(
             (byte)Math.Min(255, baseColor.R + 28),
             (byte)Math.Min(255, baseColor.G + 28),
@@ -236,6 +203,7 @@ public sealed class IconCacheService : IDisposable
 
         string cacheKey = $"{normalizedPath}|{sizePx}|{displayName}";
 
+        if (_cache.Count >= 512) _cache.Clear();
         if (_cache.TryGetValue(cacheKey, out var cached))
         {
             return Task.FromResult(cached);
@@ -515,7 +483,7 @@ public sealed class IconCacheService : IDisposable
             Color.FromRgb(0x06, 0xB6, 0xD4)
         ];
 
-        Color baseColor = palette[Math.Abs(hash) % palette.Length];
+        Color baseColor = palette[(hash & int.MaxValue) % palette.Length];
         Color topColor = Color.FromRgb(
             (byte)Math.Min(255, baseColor.R + 28),
             (byte)Math.Min(255, baseColor.G + 28),
@@ -566,7 +534,7 @@ public sealed class IconCacheService : IDisposable
         {
             // Ignore shutdown join exceptions.
         }
-        _queue.Dispose();
+        if (!_staWorker.IsAlive) _queue.Dispose();
         _cache.Clear();
     }
 }

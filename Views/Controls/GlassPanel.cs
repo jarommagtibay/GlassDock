@@ -216,10 +216,11 @@ public sealed class GlassPanel : ContentControl
         {
             _liquidEffect ??= new LiquidGlassShaderEffect();
             _liquidEffect.BlurRadius = Math.Clamp(blurStrength, 0.35, 1.5);
-            _liquidEffect.RefractionStrength = Math.Clamp(refractionStrength, 0.3, 1.5);
+            _liquidEffect.RefractionStrength = Math.Clamp(refractionStrength, 0.0, 1.5);
 
             Color initialTint = ComputeAdaptiveShaderTint(null, isDarkMode, tintStrength);
             _lastShaderTint = initialTint;
+            _liquidEffect.BeginAnimation(LiquidGlassShaderEffect.TintColorProperty, null);
             _liquidEffect.TintColor = initialTint;
 
             _liquidGlassActive = true;
@@ -319,8 +320,8 @@ public sealed class GlassPanel : ContentControl
     {
         double strength = Math.Clamp(tintStrength, 0.5, 1.5);
         Color baseTint = isDarkMode
-            ? Color.FromArgb((byte)Math.Clamp(Math.Round(0x52 * strength), 0x24, 0x9E), 0x16, 0x18, 0x22)
-            : Color.FromArgb((byte)Math.Clamp(Math.Round(0x46 * strength), 0x1E, 0x8E), 0xF8, 0xFA, 0xFF);
+            ? Color.FromArgb((byte)Math.Clamp(Math.Round(0x42 * strength), 0x24, 0x9E), 0x16, 0x18, 0x22)
+            : Color.FromArgb((byte)Math.Clamp(Math.Round(0x36 * strength), 0x1E, 0x8E), 0xF8, 0xFA, 0xFF);
 
         if (!avgBehind.HasValue) return baseTint;
 
@@ -363,7 +364,7 @@ public sealed class GlassPanel : ContentControl
         double normX = Math.Clamp(localPosition.X / ActualWidth, 0.0, 1.0);
         double normY = Math.Clamp(localPosition.Y / ActualHeight, 0.0, 1.0);
 
-        double arcWidth = Math.Clamp(ActualWidth * 0.42, 110.0, 240.0);
+        double arcWidth = Math.Min(ActualWidth, Math.Clamp(ActualWidth * 0.42, 80.0, 240.0));
         if (Math.Abs(_specularArc.Width - arcWidth) > 1.0)
         {
             _specularArc.Width = arcWidth;
@@ -371,7 +372,7 @@ public sealed class GlassPanel : ContentControl
 
         // Anchor along top-left edge and gently follow cursor (clamped inside surface, max ±6px vertical shift)
         double maxTravelX = Math.Max(0.0, ActualWidth - arcWidth);
-        double desiredX = (normX * maxTravelX * 0.65) + ((normX - 0.5) * 12.0);
+        double desiredX = (normX * maxTravelX) + ((normX - 0.5) * 12.0);
         _targetSpecX = Math.Clamp(desiredX, 0.0, maxTravelX);
         _targetSpecY = Math.Clamp((normY - 0.5) * 12.0, -6.0, 6.0);
         _targetSpecOpacity = 0.85;

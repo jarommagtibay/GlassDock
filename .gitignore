@@ -23,3 +23,8 @@ publish/
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+artifacts/
+/handoff.md
+/RELEASE-HANDOFF.md
+/.local/

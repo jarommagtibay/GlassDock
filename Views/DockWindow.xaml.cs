@@ -162,6 +162,7 @@ public partial class DockWindow : Window
                 NativeMethods.MOD_ALT | NativeMethods.MOD_NOREPEAT,
                 NativeMethods.VK_SPACE);
 
+            if (!_launcherHotkeyRegistered) Logger.Warn("Alt+Space unavailable. Use the dock menu for Quick Launcher.");
             RegisterSettingsHotkey();
         }
     }
@@ -246,7 +247,8 @@ public partial class DockWindow : Window
         bool isVertical = _config.Behavior.Position is DockPosition.Left or DockPosition.Right;
         IconSlotMargin = isVertical ? new Thickness(0, halfGap, 0, halfGap) : new Thickness(halfGap, 0, halfGap, 0);
 
-        _animationController.Configure(_config.Appearance.IconSize, _config.Appearance.MagnificationScale);
+        _animationController.Configure(_config.Appearance.IconSize, _config.Appearance.MagnificationScale,
+            _config.Appearance.IconSpacing, _config.Behavior.Position);
         DockPillBorder.CornerRadius = new CornerRadius(_config.Appearance.CornerRadius);
     }
 
@@ -352,6 +354,7 @@ public partial class DockWindow : Window
 
         if (wantTierB)
         {
+            _liquidCaptureService.DiffusionDip = 3 + 5 * Math.Clamp(_config.Appearance.BlurStrength, 0.25, 1.5);
             bool shaderOk = DockPillBorder.EnableLiquidGlass(
                 _config.Appearance.BlurStrength,
                 refractionStrength: 1.0,
@@ -360,7 +363,7 @@ public partial class DockWindow : Window
 
             if (shaderOk && _liquidCaptureService.TryStart())
             {
-                // Disable Acrylic backdrop while Tier B refracts the live unblurred desktop behind the dock
+                // Disable Acrylic backdrop while Tier B refracts the live desktop behind the dock
                 _backdropWindow.SetAcrylicEnabled(false, palette.AcrylicTintColor);
                 DockPillBorder.TintOverrideBrush = null;
                 return;
@@ -653,9 +656,11 @@ public partial class DockWindow : Window
 
         var dpi = VisualTreeHelper.GetDpi(this);
         var (_, monBoundsPx) = GetAssignedMonitorRects();
-        double pillThicknessDip = (DockPillBorder.ActualHeight > 0 ? DockPillBorder.ActualHeight : IconSize + 20.0)
+        bool vertical = _config.Behavior.Position != DockPosition.Bottom;
+        double thickness = vertical ? DockPillBorder.ActualWidth : DockPillBorder.ActualHeight;
+        double pillThicknessDip = (thickness > 0 ? thickness : IconSize + 20.0)
                                 + _config.Appearance.ScreenEdgeMargin + 6.0;
-        int thicknessPx = (int)Math.Round(pillThicknessDip * dpi.DpiScaleY);
+        int thicknessPx = (int)Math.Round(pillThicknessDip * (vertical ? dpi.DpiScaleX : dpi.DpiScaleY));
 
         _appBarHelper.RegisterOrUpdate(hwnd, _config.Behavior.Position, monBoundsPx, thicknessPx);
     }
@@ -665,7 +670,7 @@ public partial class DockWindow : Window
         if (!IsLoaded || DockPillBorder.ActualWidth <= 0 || DockPillBorder.ActualHeight <= 0) return default;
 
         var dpi = VisualTreeHelper.GetDpi(this);
-        Point topLeft = DockPillBorder.PointToScreen(new Point(0, -DockSlideTransform.Y));
+        Point topLeft = DockPillBorder.PointToScreen(new Point(-DockSlideTransform.X, -DockSlideTransform.Y));
         int w = (int)Math.Round(DockPillBorder.ActualWidth * dpi.DpiScaleX);
         int h = (int)Math.Round(DockPillBorder.ActualHeight * dpi.DpiScaleY);
 
@@ -978,6 +983,23 @@ public partial class DockWindow : Window
             RunningAppsService.LaunchItem(item);
         };
         menu.Items.Add(openNew);
+        if (item.IsPinned || !string.IsNullOrWhiteSpace(item.TargetPath))
+        {
+            var pin = new MenuItem { Header = item.IsPinned ? "Unpin" : "Pin to dock", Style = itemStyle };
+            pin.Click += (_, _) =>
+            {
+                if (item.IsPinned) _config.PinnedApps.RemoveAll(p => p.Id == item.Id);
+                else _config.PinnedApps.Add(new PinnedAppConfig
+                {
+                    Source = "user", Name = item.Name, TargetPath = item.TargetPath,
+                    IsUwp = item.IsUwp, Type = item.ItemType, Visible = true
+                });
+                var app = (App)Application.Current;
+                app.SettingsService?.NotifySettingChanged("Items", true);
+                app.RefreshAllDocksFromSettings("Items");
+            };
+            menu.Items.Add(pin);
+        }
 
         if (item.IsPinned)
         {
@@ -1006,7 +1028,7 @@ public partial class DockWindow : Window
         _widgetManager.Register(new WidgetDescriptor("media", "Spotify & Media", "Now playing info, album art, equalizer, and media transport controls.", () => new MediaWidget(_config)));
         _widgetManager.Register(new WidgetDescriptor("quicksettings", "Quick Settings", "Volume, brightness (if supported), Wi-Fi, Bluetooth, and battery.", () => new QuickSettingsWidget()));
         _widgetManager.Register(new WidgetDescriptor("weather", "Weather", "Live temperature and 3-day forecast via Open-Meteo.", () => new WeatherWidget(_config)));
-        _widgetManager.Register(new WidgetDescriptor("notes", "Sticky Notes", "Pastel-tinted multi-note editor autosaved locally to JSON.", () => new StickyNotesWidget()));
+        if (_isPrimaryInstance) _widgetManager.Register(new WidgetDescriptor("notes", "Sticky Notes", "Pastel-tinted multi-note editor autosaved locally to JSON.", () => new StickyNotesWidget()));
         _widgetManager.Register(new WidgetDescriptor("clipboard", "Clipboard History", "Captures the last 15 copied text snippets with one-click copy back.", () => new ClipboardWidget()));
         _widgetManager.Register(new WidgetDescriptor("pomodoro", "Pomodoro Timer", "25/5 focus timer with dock progress ring and completion alert.", () => new PomodoroWidget(_config)));
         _widgetManager.Register(new WidgetDescriptor("sysmon", "System Monitor", "Live CPU, RAM, and network speed sparkline graphs.", () => new SystemMonitorWidget()));
@@ -1020,6 +1042,8 @@ public partial class DockWindow : Window
         WidgetSlots.Clear();
         foreach (var slot in active) WidgetSlots.Add(slot);
     }
+
+    private void OnLauncherClick(object sender, RoutedEventArgs e) => ToggleQuickLauncher();
 
     public void ToggleQuickLauncher()
     {
@@ -1142,7 +1166,7 @@ public partial class DockWindow : Window
     private void OnDockPointerMove(object sender, MouseEventArgs e)
     {
         Point pos = e.GetPosition(DockContentPanel);
-        _animationController.UpdatePointer(pos.X, DockContentPanel);
+        _animationController.UpdatePointer(_config.Behavior.Position == DockPosition.Bottom ? pos.X : pos.Y, DockContentPanel);
         DockPillBorder.UpdateSpecularPointer(e.GetPosition(DockPillBorder));
         _liquidCaptureService.WakeActiveCadence();
     }
@@ -1242,7 +1266,8 @@ public partial class DockWindow : Window
                 {
                     Id = group.GroupKey,
                     Kind = DockItemKind.RunningApp,
-                    ItemType = DockItemType.ClassicApp,
+                    ItemType = group.ExecutablePath.StartsWith("shell:") ? DockItemType.StoreApp : DockItemType.ClassicApp,
+                    IsUwp = group.ExecutablePath.StartsWith("shell:"),
                     IsPinned = false,
                     IsRunning = true,
                     Name = group.DisplayName,
@@ -1305,9 +1330,32 @@ public partial class DockWindow : Window
         slotEl.BeginAnimation(OpacityProperty, fade);
     }
 
+    private static readonly Dictionary<string, string> ShortcutTargets = new(StringComparer.OrdinalIgnoreCase);
+
+    internal static string ResolveShortcut(string path)
+    {
+        if (!path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return path;
+        if (ShortcutTargets.TryGetValue(path, out var target)) return target;
+        object? shell = null, link = null;
+        try
+        {
+            shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!);
+            link = ((dynamic)shell!).CreateShortcut(path);
+            string resolved = ((dynamic)link).TargetPath;
+            if (!string.IsNullOrWhiteSpace(resolved)) return ShortcutTargets[path] = resolved;
+        }
+        catch (Exception ex) { Logger.Warn($"Shortcut resolution failed: {ex.Message}"); }
+        finally
+        {
+            if (link != null) System.Runtime.InteropServices.Marshal.ReleaseComObject(link);
+            if (shell != null) System.Runtime.InteropServices.Marshal.ReleaseComObject(shell);
+        }
+        return ShortcutTargets[path] = path;
+    }
+
     private static bool MatchesPinnedConfig(string? rawTargetPath, bool isUwp, RunningAppGroup running)
     {
-        string pinnedPath = Environment.ExpandEnvironmentVariables(rawTargetPath ?? string.Empty);
+        string pinnedPath = ResolveShortcut(Environment.ExpandEnvironmentVariables(rawTargetPath ?? string.Empty));
 
         if (!string.IsNullOrWhiteSpace(running.ExecutablePath)
             && !string.IsNullOrWhiteSpace(pinnedPath)

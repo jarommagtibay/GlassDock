@@ -298,9 +298,16 @@ public partial class QuickLauncherWindow : Window
         }
     }
 
-    private void OnResultClick(object sender, MouseButtonEventArgs e) => ExecuteSelected();
-
-    private void OnResultDoubleClick(object sender, MouseButtonEventArgs e) => ExecuteSelected();
+    private void OnResultClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject source &&
+            ItemsControl.ContainerFromElement(ResultsList, source) is ListBoxItem row)
+        {
+            row.IsSelected = true;
+            e.Handled = true;
+            ExecuteSelected();
+        }
+    }
 
     private void ExecuteSelected()
     {
@@ -346,7 +353,7 @@ internal static class SimpleMathEvaluator
     public static bool TryEvaluate(string input, out double result)
     {
         result = 0;
-        if (string.IsNullOrWhiteSpace(input)) return false;
+        if (string.IsNullOrWhiteSpace(input) || input.Length > 256) return false;
 
         // Require at least one operator so plain numbers don't clutter app search
         bool hasOp = false;
@@ -401,6 +408,9 @@ internal static class SimpleMathEvaluator
 
     private static double ParsePower(string s, ref int pos)
     {
+        SkipSpaces(s, ref pos);
+        if (pos < s.Length && s[pos] == '+') { pos++; return ParsePower(s, ref pos); }
+        if (pos < s.Length && s[pos] == '-') { pos++; return -ParsePower(s, ref pos); }
         double b = ParseFactor(s, ref pos);
         SkipSpaces(s, ref pos);
         if (pos < s.Length && s[pos] == '^')
@@ -414,8 +424,6 @@ internal static class SimpleMathEvaluator
     private static double ParseFactor(string s, ref int pos)
     {
         SkipSpaces(s, ref pos);
-        if (pos < s.Length && s[pos] == '+') { pos++; return ParseFactor(s, ref pos); }
-        if (pos < s.Length && s[pos] == '-') { pos++; return -ParseFactor(s, ref pos); }
 
         if (pos < s.Length && s[pos] == '(')
         {

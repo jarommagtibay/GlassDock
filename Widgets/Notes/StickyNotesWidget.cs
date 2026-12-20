@@ -42,7 +42,8 @@ public sealed class StickyNotesWidget : IWidget
 
     private List<StickyNoteItem> _notes = [];
     private StickyNoteItem? _selectedNote;
-    private CancellationTokenSource? _saveDebounceCts;
+    private readonly System.Windows.Threading.DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    private bool _dirty;
     private bool _loaded;
     private bool _suppressEditorEvents;
     private bool _disposed;
@@ -99,7 +100,8 @@ public sealed class StickyNotesWidget : IWidget
             Child = grid
         };
 
-        _ = LoadNotesAsync();
+        _saveTimer.Tick += (_, _) => FlushNotes();
+        LoadNotes();
     }
 
     public UIElement CreateDockVisual() => _dockTile;
@@ -233,7 +235,7 @@ public sealed class StickyNotesWidget : IWidget
 
     public void OnPopupClosed()
     {
-        _ = SaveNotesNowAsync();
+        FlushNotes();
         _noteTabsPanel = null;
         _noteSurfaceCard = null;
         _titleBox = null;
@@ -255,13 +257,13 @@ public sealed class StickyNotesWidget : IWidget
         }
     }
 
-    private async Task LoadNotesAsync()
+    private void LoadNotes()
     {
         try
         {
             if (File.Exists(_notesPath))
             {
-                string json = await File.ReadAllTextAsync(_notesPath).ConfigureAwait(false);
+                string json = File.ReadAllText(_notesPath);
                 var loaded = JsonSerializer.Deserialize<List<StickyNoteItem>>(json, JsonOptions);
                 if (loaded is { Count: > 0 }) _notes = loaded;
             }
@@ -274,13 +276,7 @@ public sealed class StickyNotesWidget : IWidget
         _loaded = true;
         EnsureAtLeastOneNote();
 
-        await Application.Current.Dispatcher.InvokeAsync(() =>
-        {
-            UpdateBadge();
-            BindEditorToSelectedNote();
-            ApplyNotePastelVisual();
-            RenderNoteList();
-        });
+        UpdateBadge();
     }
 
     private void EnsureAtLeastOneNote()
@@ -399,39 +395,24 @@ public sealed class StickyNotesWidget : IWidget
     private void ScheduleAutosave()
     {
         if (_statusText is not null) _statusText.Text = "Saving...";
-        _saveDebounceCts?.Cancel();
-        _saveDebounceCts?.Dispose();
-        var cts = new CancellationTokenSource();
-        _saveDebounceCts = cts;
-
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await Task.Delay(500, cts.Token).ConfigureAwait(false);
-                await SaveNotesNowAsync(cts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                // Debounced.
-            }
-        });
+        _dirty = true;
+        _saveTimer.Stop();
+        _saveTimer.Start();
     }
 
-    private async Task SaveNotesNowAsync(CancellationToken cancellationToken = default)
+    private void FlushNotes()
     {
-        if (!_loaded) return;
+        _saveTimer.Stop();
+        if (!_loaded || !_dirty) return;
         try
         {
             Directory.CreateDirectory(Logger.AppDataDirectory);
             string json = JsonSerializer.Serialize(_notes, JsonOptions);
             string temp = _notesPath + ".tmp";
-            await File.WriteAllTextAsync(temp, json, cancellationToken).ConfigureAwait(false);
+            File.WriteAllText(temp, json);
             File.Move(temp, _notesPath, overwrite: true);
-            await Application.Current.Dispatcher.InvokeAsync(() =>
-            {
-                if (_statusText is not null) _statusText.Text = "Autosaved";
-            });
+            _dirty = false;
+            if (_statusText is not null) _statusText.Text = "Autosaved";
         }
         catch (Exception ex)
         {
@@ -468,7 +449,6 @@ public sealed class StickyNotesWidget : IWidget
     {
         if (_disposed) return;
         _disposed = true;
-        _saveDebounceCts?.Cancel();
-        _saveDebounceCts?.Dispose();
+        FlushNotes();
     }
 }

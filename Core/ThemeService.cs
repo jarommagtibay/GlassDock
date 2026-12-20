@@ -241,6 +241,11 @@ public sealed class ThemeService : IDisposable
         topTint = GlassWindowHelper.EnsureReadableTintContrast(topTint, textPrimaryColor, effectiveWallpaper);
         bottomTint = GlassWindowHelper.EnsureReadableTintContrast(bottomTint, textPrimaryColor, effectiveWallpaper);
 
+        if (appearance.GlassStyle == GlassStyleMode.Solid)
+        {
+            topTint.A = bottomTint.A = 255;
+        }
+
         var tintBrush = new LinearGradientBrush(topTint, bottomTint, new Point(0, 0), new Point(0, 1));
         tintBrush.Freeze();
 
@@ -274,7 +279,7 @@ public sealed class ThemeService : IDisposable
 
         // Layer 7: Top Sheen (top 35% at 10% opacity white->transparent)
         var sheen = new LinearGradientBrush(
-            Color.FromArgb(isDark ? (byte)0x1A : (byte)0x26, 0xFF, 0xFF, 0xFF),
+            Color.FromArgb(isDark ? (byte)0x0B : (byte)0x12, 0xFF, 0xFF, 0xFF),
             Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF),
             new Point(0, 0),
             new Point(0, 1));
@@ -333,7 +338,7 @@ public sealed class ThemeService : IDisposable
             GlassSpecularArcBrush = specularArc,
             GlassInnerGlowBrush = FreezeBrush(Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF)), // White 8%
             GlassTopSheenBrush = sheen,
-            GlassNoiseOpacity = quality == GlassQuality.Low ? 0.015 : 0.035,
+            GlassNoiseOpacity = quality == GlassQuality.Low ? 0 : 0.006,
             GlassEffectLayerOpacity = quality == GlassQuality.Low ? 0.65 : 1.0,
             AmbientShadowOpacity = isDark ? 0.40 : 0.22,
             ContactShadowOpacity = 0.12,

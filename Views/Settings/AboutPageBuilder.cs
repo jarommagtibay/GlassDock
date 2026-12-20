@@ -32,12 +32,12 @@ internal static class AboutPageBuilder
         card.SetResourceReference(Border.BackgroundProperty, "GlassSubtleFillBrush");
 
         var cardStack = new StackPanel();
-        var ver = new TextBlock { Text = "GlassDock · Version 1.0", FontSize = 14.5, FontWeight = FontWeights.SemiBold };
+        var ver = new TextBlock { Text = "GlassDock · Version 0.9.2", FontSize = 14.5, FontWeight = FontWeights.SemiBold };
         ver.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
 
         var sub = new TextBlock
         {
-            Text = $"C# 12 · .NET 8 WPF · Config schema v{Models.DockConfig.CurrentSchemaVersion}\nConfig stored at {host.SettingsService.ConfigFilePath}",
+            Text = $"C# 12 · .NET 10 WPF · Config schema v{Models.DockConfig.CurrentSchemaVersion}\nConfig stored at {host.SettingsService.ConfigFilePath}",
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 4, 0, 10)
         };
@@ -86,7 +86,8 @@ internal static class AboutPageBuilder
             };
             if (dlg.ShowDialog() == true)
             {
-                await host.SettingsService.ExportToFileAsync(dlg.FileName);
+                try { await host.SettingsService.ExportToFileAsync(dlg.FileName); }
+                catch (Exception) { SettingsService.ShowQuietToast("Could not write settings file"); return; }
                 SettingsService.ShowQuietToast("Settings exported");
             }
         };
@@ -105,7 +106,7 @@ internal static class AboutPageBuilder
                 bool ok = await host.SettingsService.ImportFromFileAsync(dlg.FileName);
                 if (ok)
                 {
-                    host.NotifyDockLive("All", saveNow: true);
+                    host.RefreshLive("All");
                     host.InvalidateTab("Items");
                     host.InvalidateTab("Look");
                     host.InvalidateTab("Dock");
@@ -158,7 +159,7 @@ internal static class AboutPageBuilder
         {
             confirmPanel.Visibility = Visibility.Collapsed;
             await host.SettingsService.ResetToDefaultsAsync();
-            host.NotifyDockLive("All", saveNow: true);
+            host.RefreshLive("All");
             host.InvalidateTab("Items");
             host.InvalidateTab("Look");
             host.InvalidateTab("Dock");

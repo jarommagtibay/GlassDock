@@ -122,8 +122,10 @@ public sealed class ClipboardWidget : IWidget
     {
         try
         {
-            if (!System.Windows.Clipboard.ContainsText()) return;
-            string text = System.Windows.Clipboard.GetText();
+            var data = System.Windows.Clipboard.GetDataObject();
+            if (data == null || data.GetDataPresent("ExcludeClipboardContentFromMonitorProcessing")
+                || data.GetDataPresent("CanIncludeInClipboardHistory")) return;
+            if (data.GetData(DataFormats.UnicodeText) is not string text || text.Length > 16384) return;
             if (string.IsNullOrWhiteSpace(text)) return;
 
             _history.RemoveAll(e => e.Text == text);

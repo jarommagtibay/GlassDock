@@ -87,7 +87,7 @@
                          BorderThickness="0"
                          AutomationProperties.Name="Search Results"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                         MouseDoubleClick="OnResultDoubleClick"
+                         PreviewKeyDown="OnSearchKeyDown"
                          PreviewMouseLeftButtonUp="OnResultClick">
                     <ListBox.ItemContainerStyle>
                         <Style TargetType="{x:Type ListBoxItem}">

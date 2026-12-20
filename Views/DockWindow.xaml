@@ -162,7 +162,7 @@
     </Window.Resources>
 
     <!-- Transparent outer padding for unclipped 32px shadow + 1.6x magnification headroom -->
-    <Grid x:Name="RootGrid" Background="Transparent">
+    <Grid x:Name="RootGrid">
         <Grid.RenderTransform>
             <TranslateTransform x:Name="DockSlideTransform" X="0" Y="0" />
         </Grid.RenderTransform>
@@ -179,6 +179,7 @@
                 <ContextMenu Style="{StaticResource GlassContextMenuStyle}"
                              Opened="OnDockContextMenuOpened"
                              Closed="OnDockContextMenuClosed">
+                    <MenuItem Header="Quick Launcher" Style="{StaticResource GlassMenuItemStyle}" Click="OnLauncherClick" />
                     <MenuItem Header="Settings..."
                               Style="{StaticResource GlassMenuItemStyle}"
                               Click="OnOpenSettingsClick" />

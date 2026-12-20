@@ -127,7 +127,7 @@ internal static class LookPageBuilder
                 {
                     host.Dispatcher.BeginInvoke(() =>
                     {
-                        host.NotifyDockLive("All", saveNow: true);
+                        host.RefreshLive("All");
                         host.RefreshCurrentTab();
                     });
                 }));

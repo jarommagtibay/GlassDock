@@ -24,7 +24,7 @@ public partial class SettingsWindow : Window
     private readonly Dictionary<string, UIElement> _lazyPages = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly DispatcherTimer _undoTimer;
-    private readonly DesktopBackdropCaptureService _sidebarLiquidCapture;
+    private readonly DesktopBackdropCaptureService _shellLiquidCapture;
     private Action? _pendingUndoAction;
 
     public SettingsService SettingsService => _settingsService;
@@ -52,20 +52,20 @@ public partial class SettingsWindow : Window
         _undoTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         _undoTimer.Tick += (_, _) => HideUndoToast();
 
-        _sidebarLiquidCapture = new DesktopBackdropCaptureService(this, GetSidebarScreenRectPx);
-        _sidebarLiquidCapture.FrameUpdated += OnSidebarLiquidFrameUpdated;
-        _sidebarLiquidCapture.CaptureFailed += _ => SidebarGlassPanel.DisableLiquidGlass();
+        _shellLiquidCapture = new DesktopBackdropCaptureService(this, GetShellScreenRectPx);
+        _shellLiquidCapture.FrameUpdated += OnShellLiquidFrameUpdated;
+        _shellLiquidCapture.CaptureFailed += _ => ShellGlassPanel.DisableLiquidGlass();
 
         Loaded += (_, _) =>
         {
             NavigateToTab("Items");
-            SyncSidebarLiquidGlass();
+            SyncShellLiquidGlass();
         };
-        LocationChanged += (_, _) => _sidebarLiquidCapture.WakeActiveCadence();
+        LocationChanged += (_, _) => _shellLiquidCapture.WakeActiveCadence();
         Closed += (_, _) =>
         {
             _undoTimer.Stop();
-            _sidebarLiquidCapture.Dispose();
+            _shellLiquidCapture.Dispose();
         };
         PreviewKeyDown += OnSettingsKeyDown;
     }
@@ -73,37 +73,45 @@ public partial class SettingsWindow : Window
     public void NotifyDockLive(string category, bool saveNow = false)
     {
         _settingsService.NotifySettingChanged(category, saveNow);
+        RefreshLive(category);
+    }
+
+    public void RefreshLive(string category)
+    {
         HotkeyHintText.Text = _settingsService.Current.Behavior.SettingsHotkey;
         _onChanged(category);
         if (category is "Look" or "All")
         {
-            SyncSidebarLiquidGlass();
+            SyncShellLiquidGlass();
         }
     }
 
-    private void SyncSidebarLiquidGlass()
+    private void SyncShellLiquidGlass()
     {
         var app = _settingsService.Current.Appearance;
         var effectiveQuality = GlassWindowHelper.ResolveEffectiveQuality(app);
-        bool wantTierB = app.GlassStyle == GlassStyleMode.Clear && effectiveQuality == GlassQuality.High;
+        bool clear = app.GlassStyle == GlassStyleMode.Clear;
+        bool wantTierB = app.GlassStyle != GlassStyleMode.Solid && effectiveQuality == GlassQuality.High;
 
         if (wantTierB)
         {
             var palette = ThemeService.BuildPalette(app);
-            bool ok = SidebarGlassPanel.EnableLiquidGlass(app.BlurStrength, 0.9, palette.IsDarkMode, app.TintStrength);
-            if (ok && _sidebarLiquidCapture.TryStart())
+            double strength = Math.Clamp(app.BlurStrength, 0.25, 1.5);
+            _shellLiquidCapture.DiffusionDip = clear ? 7 + 9 * strength : 15 + 15 * strength;
+            bool ok = ShellGlassPanel.EnableLiquidGlass(app.BlurStrength, clear ? 1.25 : 0.0, palette.IsDarkMode, 0.85 + 0.45 * app.TintStrength);
+            if (ok && _shellLiquidCapture.TryStart())
             {
                 return;
             }
         }
 
-        _sidebarLiquidCapture.Stop();
-        SidebarGlassPanel.DisableLiquidGlass();
+        _shellLiquidCapture.Stop();
+        ShellGlassPanel.DisableLiquidGlass();
     }
 
-    private NativeMethods.RECT? GetSidebarScreenRectPx()
+    private NativeMethods.RECT? GetShellScreenRectPx()
     {
-        if (!IsLoaded || !IsVisible || SidebarGlassPanel.ActualWidth <= 0 || SidebarGlassPanel.ActualHeight <= 0)
+        if (!IsLoaded || !IsVisible || WindowState == WindowState.Minimized || ShellGlassPanel.ActualWidth <= 0 || ShellGlassPanel.ActualHeight <= 0)
         {
             return null;
         }
@@ -111,9 +119,9 @@ public partial class SettingsWindow : Window
         try
         {
             var dpi = VisualTreeHelper.GetDpi(this);
-            Point pt = SidebarGlassPanel.PointToScreen(new Point(0, 0));
-            int w = (int)Math.Round(SidebarGlassPanel.ActualWidth * dpi.DpiScaleX);
-            int h = (int)Math.Round(SidebarGlassPanel.ActualHeight * dpi.DpiScaleY);
+            Point pt = ShellGlassPanel.PointToScreen(new Point(0, 0));
+            int w = (int)Math.Round(ShellGlassPanel.ActualWidth * dpi.DpiScaleX);
+            int h = (int)Math.Round(ShellGlassPanel.ActualHeight * dpi.DpiScaleY);
             if (w <= 0 || h <= 0) return null;
             return new NativeMethods.RECT
             {
@@ -129,22 +137,22 @@ public partial class SettingsWindow : Window
         }
     }
 
-    private void OnSidebarLiquidFrameUpdated(System.Windows.Media.Imaging.BitmapSource frame, Color avgColor)
+    private void OnShellLiquidFrameUpdated(System.Windows.Media.Imaging.BitmapSource frame, Color avgColor)
     {
         if (!IsVisible) return;
         var app = _settingsService.Current.Appearance;
         var palette = ThemeService.BuildPalette(app);
-        SidebarGlassPanel.UpdateLiquidBackdrop(frame, avgColor, palette.IsDarkMode, app.BlurStrength, app.TintStrength);
+        ShellGlassPanel.UpdateLiquidBackdrop(frame, avgColor, palette.IsDarkMode, app.BlurStrength, 0.85 + 0.45 * app.TintStrength);
     }
 
     private void OnSidebarMouseMove(object sender, MouseEventArgs e)
     {
-        SidebarGlassPanel.UpdateSpecularPointer(e.GetPosition(SidebarGlassPanel));
-        _sidebarLiquidCapture.WakeActiveCadence();
+        ShellGlassPanel.UpdateSpecularPointer(e.GetPosition(ShellGlassPanel));
+        _shellLiquidCapture.WakeActiveCadence();
     }
 
     private void OnSidebarMouseLeave(object sender, MouseEventArgs e) =>
-        SidebarGlassPanel.ClearSpecularPointer();
+        ShellGlassPanel.ClearSpecularPointer();
 
     public void InvalidateTab(string tabKey) => _lazyPages.Remove(tabKey);
 

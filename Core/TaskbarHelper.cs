@@ -1,3 +1,5 @@
+using System.IO;
+
 namespace GlassDock.Core;
 
 /// <summary>
@@ -9,6 +11,7 @@ public static class TaskbarHelper
 {
     private static readonly object SyncRoot = new();
     private static bool _isHiddenByUs;
+    private static readonly string Marker = Path.Combine(Logger.AppDataDirectory, "taskbar-hidden");
 
     public static bool IsHiddenByUs
     {
@@ -36,7 +39,11 @@ public static class TaskbarHelper
         {
             try
             {
-                foreach (var hwnd in FindAllTaskbarHandles())
+                Directory.CreateDirectory(Logger.AppDataDirectory);
+                var targets = FindAllTaskbarHandles().Where(NativeMethods.IsWindowVisible).ToList();
+                if (targets.Count == 0) return;
+                File.WriteAllText(Marker, "GlassDock");
+                foreach (var hwnd in targets)
                 {
                     NativeMethods.ShowWindow(hwnd, NativeMethods.SW_HIDE);
                 }
@@ -54,14 +61,17 @@ public static class TaskbarHelper
     {
         lock (SyncRoot)
         {
-            if (!_isHiddenByUs) return;
+            if (!_isHiddenByUs && !File.Exists(Marker)) return;
 
             try
             {
-                foreach (var hwnd in FindAllTaskbarHandles())
+                var handles = FindAllTaskbarHandles();
+                if (handles.Count == 0) return;
+                foreach (var hwnd in handles)
                 {
                     NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOW);
                 }
+                File.Delete(Marker);
                 _isHiddenByUs = false;
                 Logger.Info("Native Windows taskbar restored.");
             }

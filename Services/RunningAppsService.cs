@@ -261,6 +261,10 @@ public sealed class RunningAppsService : IDisposable
                 string title = GetWindowTitle(hwnd);
                 if (string.IsNullOrWhiteSpace(title)) return true;
 
+                if (exePath.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase)
+                    || className.Equals("ApplicationFrameWindow", StringComparison.OrdinalIgnoreCase))
+                    exePath = StoreTarget(pid) ?? exePath;
+
                 string groupKey = !string.IsNullOrWhiteSpace(exePath)
                     ? exePath.ToLowerInvariant()
                     : procName.ToLowerInvariant();
@@ -383,10 +387,10 @@ public sealed class RunningAppsService : IDisposable
         NativeMethods.EnumChildWindows(frameHwnd, (child, _) =>
         {
             NativeMethods.GetWindowThreadProcessId(child, out uint cpid);
-            if (cpid != 0 && cpid != framePid && NativeMethods.IsWindowVisible(child))
+            if (cpid != 0 && cpid != framePid && (NativeMethods.IsWindowVisible(child) || NativeMethods.IsIconic(frameHwnd)))
             {
                 if (NativeMethods.DwmGetWindowAttribute(child, NativeMethods.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0
-                    && cloaked != 0)
+                    && cloaked != 0 && !NativeMethods.IsIconic(frameHwnd))
                 {
                     return true;
                 }
@@ -399,6 +403,23 @@ public sealed class RunningAppsService : IDisposable
 
         hostedPid = foundPid;
         return foundPid != 0;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true)]
+    private static extern int GetApplicationUserModelId(IntPtr process, ref uint length, System.Text.StringBuilder value);
+
+    private static string? StoreTarget(uint pid)
+    {
+        var handle = NativeMethods.OpenProcess(NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (handle == IntPtr.Zero) return null;
+        try
+        {
+            var id = new System.Text.StringBuilder(256);
+            uint length = (uint)id.Capacity;
+            return GetApplicationUserModelId(handle, ref length, id) == 0 && id.ToString().Contains('!')
+                ? @"shell:AppsFolder\" + id : null;
+        }
+        finally { NativeMethods.CloseHandle(handle); }
     }
 
     private static string QueryProcessPath(uint pid)

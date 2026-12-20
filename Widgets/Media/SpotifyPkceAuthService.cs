@@ -12,12 +12,12 @@ namespace GlassDock.Widgets.Media;
 /// <summary>
 /// Optional Spotify Web API client using OAuth 2.0 PKCE (no client secret required).
 /// Activated only when the user configures a Spotify Client ID in Settings.
-/// Supports liking the currently playing track and fetching user playlists.
+/// Supports liking the currently playing track.
 /// </summary>
 public sealed class SpotifyPkceAuthService : IDisposable
 {
     private const string RedirectUri = "http://127.0.0.1:43821/callback";
-    private const string Scopes = "user-library-modify user-read-currently-playing playlist-read-private";
+    private const string Scopes = "user-library-modify user-read-currently-playing";
 
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(12) };
     private string? _accessToken;
@@ -83,7 +83,7 @@ public sealed class SpotifyPkceAuthService : IDisposable
             });
 
             using var resp = await _http.PostAsync("https://accounts.spotify.com/api/token", form, cancellationToken);
-            if (!resp.IsSuccessStatusCode) return false;
+            if (!resp.IsSuccessStatusCode || (int)resp.StatusCode == 204) return false;
 
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(cancellationToken));
             _accessToken = doc.RootElement.GetProperty("access_token").GetString();
@@ -108,10 +108,12 @@ public sealed class SpotifyPkceAuthService : IDisposable
             using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.spotify.com/v1/me/player/currently-playing");
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _accessToken);
             using var resp = await _http.SendAsync(req, cancellationToken);
-            if (!resp.IsSuccessStatusCode) return false;
+            if (!resp.IsSuccessStatusCode || (int)resp.StatusCode == 204) return false;
 
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(cancellationToken));
-            if (!doc.RootElement.TryGetProperty("item", out var item) || !item.TryGetProperty("id", out var idEl))
+            if (!doc.RootElement.TryGetProperty("item", out var item) || item.ValueKind != JsonValueKind.Object
+                || !item.TryGetProperty("type", out var type) || type.GetString() != "track"
+                || !item.TryGetProperty("id", out var idEl))
             {
                 return false;
             }

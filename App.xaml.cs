@@ -1,3 +1,4 @@
+global using ThemeMode = GlassDock.Models.ThemeMode;
 using System.Diagnostics;
 using System.Threading;
 using System.Windows;
@@ -16,6 +17,8 @@ public partial class App : Application
     private const string OpenSettingsEventName = @"Local\GlassDock.OpenSettings.v1";
 
     private Mutex? _instanceMutex;
+    private const string ExitEventName = @"Local\GlassDock.Exit.v1";
+    private EventWaitHandle? _exitEvent;
     private EventWaitHandle? _openSettingsEvent;
     private ManualResetEventSlim? _shutdownSignal;
     private Thread? _ipcListenerThread;
@@ -36,15 +39,22 @@ public partial class App : Application
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-        RegisterExceptionHandlers();
 
-        // Allow brief grace period if launched via Tray -> Restart while previous instance exits
-        if (e.Args.Any(a => a.Equals("--restarting", StringComparison.OrdinalIgnoreCase)))
+
+        if (e.Args.Contains("--exit"))
         {
-            await Task.Delay(450);
+            if (EventWaitHandle.TryOpenExisting(ExitEventName, out var signal))
+                using (signal) signal.Set();
+            Shutdown();
+            return;
         }
 
         _instanceMutex = new Mutex(true, SingleInstanceMutexName, out bool isFirstInstance);
+        if (!isFirstInstance && e.Args.Contains("--restarting"))
+        {
+            try { isFirstInstance = _instanceMutex.WaitOne(TimeSpan.FromSeconds(12)); }
+            catch (AbandonedMutexException) { isFirstInstance = true; }
+        }
         if (!isFirstInstance)
         {
             // Signal the running instance to open Settings and bring it to front!
@@ -62,9 +72,15 @@ public partial class App : Application
                 Logger.Warn($"Could not signal existing GlassDock instance: {ex.Message}");
             }
 
+            _instanceMutex.Dispose();
+            _instanceMutex = null;
             Shutdown(0);
             return;
         }
+
+        RegisterExceptionHandlers();
+        TaskbarHelper.RestoreAllTaskbars();
+        if (e.Args.Contains("--restore-taskbar")) { Shutdown(); return; }
 
         try
         {
@@ -119,7 +135,12 @@ public partial class App : Application
             // Always initialize System Tray icon BEFORE dock so tray & Settings work even if dock fails!
             _trayIconService = new TrayIconService(
                 onOpenSettings: () => Dispatcher.BeginInvoke(() => OpenSettingsWindow()),
-                onReload: () => Dispatcher.BeginInvoke(() => RefreshAllDocksFromSettings("All")),
+                onReload: () => Dispatcher.InvokeAsync(async () =>
+                {
+                    _settingsWindow?.Close();
+                    await _settingsService.LoadAsync();
+                    RefreshAllDocksFromSettings("All");
+                }),
                 onRestart: () => Dispatcher.BeginInvoke(RestartApplication),
                 onExit: () => Dispatcher.BeginInvoke(() => Shutdown(0)));
 
@@ -131,6 +152,7 @@ public partial class App : Application
                 ShutdownMode = ShutdownMode.OnMainWindowClose;
                 _primaryDock.Show();
                 SyncMonitorDocks();
+                Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaysChanged;
             }
             catch (Exception dockEx)
             {
@@ -163,13 +185,21 @@ public partial class App : Application
         {
             _openSettingsEvent = new EventWaitHandle(false, EventResetMode.AutoReset, OpenSettingsEventName);
             _shutdownSignal = new ManualResetEventSlim(false);
-            WaitHandle[] handles = [_openSettingsEvent, _shutdownSignal.WaitHandle];
+            _exitEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ExitEventName);
+            WaitHandle[] handles = [_openSettingsEvent, _shutdownSignal.WaitHandle, _exitEvent];
 
             _ipcListenerThread = new Thread(() =>
             {
                 while (true)
                 {
-                    int idx = WaitHandle.WaitAny(handles);
+                    int idx;
+                    try { idx = WaitHandle.WaitAny(handles); }
+                    catch (ObjectDisposedException) { break; }
+                    if (idx == 2)
+                    {
+                        Dispatcher.BeginInvoke(() => Shutdown());
+                        break;
+                    }
                     if (idx == 0)
                     {
                         Dispatcher.BeginInvoke(() => OpenSettingsWindow());
@@ -263,6 +293,9 @@ public partial class App : Application
             Shutdown(0);
         }
     }
+
+    private void OnDisplaysChanged(object? sender, EventArgs e) =>
+        Dispatcher.BeginInvoke(() => RefreshAllDocksFromSettings("All"));
 
     public void SyncMonitorDocks()
     {
@@ -371,6 +404,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        if (_instanceMutex == null) { base.OnExit(e); return; }
         foreach (var sec in _secondaryDocks)
         {
             try { if (sec.IsLoaded) sec.Close(); } catch { }
@@ -386,9 +420,11 @@ public partial class App : Application
 
         _shutdownSignal?.Set();
         _ipcListenerThread?.Join(TimeSpan.FromMilliseconds(300));
+        _exitEvent?.Dispose();
         _openSettingsEvent?.Dispose();
         _shutdownSignal?.Dispose();
 
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaysChanged;
         _trayIconService?.Dispose();
         _settingsService?.Dispose();
 

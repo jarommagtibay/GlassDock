@@ -1,3 +1,4 @@
+using GlassDock.Models;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Media;
@@ -50,8 +51,14 @@ public sealed class DockAnimationController : IDisposable
         public bool IsBouncing;
     }
 
-    public void Configure(double baseIconSize, double maxMagnificationScale)
+    private double _spacing;
+    private DockPosition _edge;
+    private bool Vertical => _edge != DockPosition.Bottom;
+
+    public void Configure(double baseIconSize, double maxMagnificationScale, double spacing, DockPosition edge)
     {
+        _edge = edge;
+        _spacing = spacing;
         _baseIconSize = Math.Clamp(baseIconSize, 32.0, 72.0);
         _maxScale = Math.Clamp(maxMagnificationScale, 1.0, 2.0);
     }
@@ -90,9 +97,9 @@ public sealed class DockAnimationController : IDisposable
             try
             {
                 Point pt = slot.SlotElement.TranslatePoint(
-                    new Point(slot.SlotElement.ActualWidth / 2.0, 0),
+                    new Point(slot.SlotElement.ActualWidth / 2.0, slot.SlotElement.ActualHeight / 2.0),
                     hostVisual);
-                slot.RestCenterX = pt.X;
+                slot.RestCenterX = (Vertical ? pt.Y : pt.X) - slot.CurrentOffsetX;
             }
             catch
             {
@@ -178,7 +185,7 @@ public sealed class DockAnimationController : IDisposable
         }
 
         var ordered = _slots.OrderBy(s => s.RestCenterX).ToList();
-        double slotPitch = _baseIconSize + 6.0;
+        double slotPitch = _baseIconSize + _spacing;
         double influenceRadius = slotPitch * InfluenceSlots;
 
         foreach (var slot in ordered)
@@ -230,8 +237,8 @@ public sealed class DockAnimationController : IDisposable
             double liftY = -Math.Max(0.0, slot.CurrentScale - 1.0) * 6.0;
             slot.ScaleTransform.ScaleX = slot.CurrentScale;
             slot.ScaleTransform.ScaleY = slot.CurrentScale;
-            slot.TranslateTransform.X = slot.CurrentOffsetX;
-            slot.TranslateTransform.Y = liftY;
+            slot.TranslateTransform.X = Vertical ? (_edge == DockPosition.Left ? -1 : 1) * (liftY) : slot.CurrentOffsetX;
+            slot.TranslateTransform.Y = Vertical ? slot.CurrentOffsetX : liftY;
         }
     }
 
@@ -311,8 +318,8 @@ public sealed class DockAnimationController : IDisposable
 
             slot.ScaleTransform.ScaleX = slot.CurrentScale;
             slot.ScaleTransform.ScaleY = slot.CurrentScale;
-            slot.TranslateTransform.X = slot.CurrentOffsetX;
-            slot.TranslateTransform.Y = liftY + bounceY;
+            slot.TranslateTransform.X = Vertical ? (_edge == DockPosition.Left ? -1 : 1) * (liftY + bounceY) : slot.CurrentOffsetX;
+            slot.TranslateTransform.Y = Vertical ? slot.CurrentOffsetX : liftY + bounceY;
 
             bool scaleMoving = Math.Abs(slot.TargetScale - slot.CurrentScale) > 0.001
                             || Math.Abs(slot.ScaleVelocity) > 0.006;

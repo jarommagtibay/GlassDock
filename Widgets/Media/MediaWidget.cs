@@ -294,7 +294,8 @@ public sealed class MediaWidget : IWidget
                 _currentBlurredArt = (_isPopupOpen && art is not null) ? GetOrRenderBlurredBackdrop(artKey, art) : null;
                 _position = timeline?.Position ?? TimeSpan.Zero;
                 _duration = timeline?.EndTime ?? TimeSpan.Zero;
-                _lastTimelineUpdateUtc = timeline?.LastUpdatedTime ?? DateTimeOffset.UtcNow;
+                _lastTimelineUpdateUtc = timeline?.LastUpdatedTime is { } stamp && stamp > DateTimeOffset.MinValue
+                    ? stamp : DateTimeOffset.UtcNow;
                 SyncAllUi();
             });
         }
@@ -374,7 +375,8 @@ public sealed class MediaWidget : IWidget
             {
                 _position = timeline.Position;
                 _duration = timeline.EndTime;
-                _lastTimelineUpdateUtc = timeline.LastUpdatedTime;
+                _lastTimelineUpdateUtc = timeline?.LastUpdatedTime is { } stamp && stamp > DateTimeOffset.MinValue
+                    ? stamp : DateTimeOffset.UtcNow;
                 if (_isPopupOpen) UpdatePopupProgressUi();
             });
         }

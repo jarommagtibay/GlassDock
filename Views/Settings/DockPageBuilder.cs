@@ -62,6 +62,15 @@ internal static class DockPageBuilder
         stack.Children.Add(posRow);
 
         // Behavior toggles
+        AddSlider(stack, "Screen edge margin", 0, 48, 1, app.ScreenEdgeMargin, v => $"{v:F0} px",
+            v => { app.ScreenEdgeMargin = v; NotifyThrottled(); },
+            () => host.NotifyDockLive("Dock", saveNow: true));
+        AddToggle(stack, "Reserve screen space", beh.ReserveScreenSpace, v =>
+        {
+            beh.ReserveScreenSpace = v;
+            host.NotifyDockLive("Dock", saveNow: true);
+        });
+
         AddToggle(stack, "Auto-hide dock", beh.AutoHide, v =>
         {
             beh.AutoHide = v;
@@ -109,7 +118,7 @@ internal static class DockPageBuilder
             host.NotifyDockLive("Dock", saveNow: true);
         });
 
-        AddToggle(stack, "Start with Windows", StartupService.IsEnabled() || beh.LaunchAtStartup, v =>
+        AddToggle(stack, "Start with Windows", StartupService.IsEnabled(), v =>
         {
             beh.LaunchAtStartup = v;
             StartupService.SetEnabled(v);

@@ -30,11 +30,31 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
     };
 
     private readonly SemaphoreSlim _saveGate = new(1, 1);
-    private CancellationTokenSource? _debounceCts;
+    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    private bool _recovering;
+
+    public SettingsService(string? directory = null)
+    {
+        directory ??= Logger.AppDataDirectory;
+        ConfigFilePath = Path.Combine(directory, "config.json");
+        BackupFilePath = Path.Combine(directory, "config.backup.json");
+        _timer.Tick += (_, _) => _ = SaveImmediateAsync();
+    }
+
+    private void Apply(DockConfig source)
+    {
+        // Docks, launchers and widgets retain this root for their entire lifetime.
+        Current.SchemaVersion = source.SchemaVersion;
+        Current.Appearance = source.Appearance;
+        Current.Behavior = source.Behavior;
+        Current.Widgets = source.Widgets;
+        Current.PinnedApps = source.PinnedApps;
+        Current.EnabledWidgets = source.EnabledWidgets;
+    }
     private bool _disposed;
 
-    public string ConfigFilePath { get; } = Path.Combine(Logger.AppDataDirectory, "config.json");
-    public string BackupFilePath { get; } = Path.Combine(Logger.AppDataDirectory, "config.backup.json");
+    public string ConfigFilePath { get; }
+    public string BackupFilePath { get; }
 
     public DockConfig Current { get; private set; } = ConfigService.CreateDefaultConfigStatic();
     public bool IsFirstRun { get; private set; }
@@ -49,19 +69,19 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
         IsFirstRun = !File.Exists(ConfigFilePath);
 
         // 1. Primary config.json
-        if (File.Exists(ConfigFilePath))
+        if (File.Exists(ConfigFilePath) || File.Exists(BackupFilePath))
         {
-            if (await TryLoadFileAsync(ConfigFilePath, cancellationToken).ConfigureAwait(false) is { } loaded)
+            if (await TryLoadFileAsync(ConfigFilePath, cancellationToken) is { } loaded)
             {
                 bool migrated = MigrateAndValidate(loaded);
-                Current = loaded;
+                Apply(loaded);
                 if (migrated)
                 {
-                    await SaveImmediateAsync(cancellationToken).ConfigureAwait(false);
+                    await SaveImmediateAsync(cancellationToken);
                 }
                 else
                 {
-                    await WriteBackupCopyAsync(cancellationToken).ConfigureAwait(false);
+                    await WriteBackupCopyAsync(cancellationToken);
                 }
                 NotifyChanged(nameof(Current));
                 return Current;
@@ -70,30 +90,31 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
             // 2. Primary corrupted -> try config.backup.json
             Logger.Warn("config.json appears corrupted; attempting recovery from config.backup.json.");
             WasRecoveredFromCorruption = true;
+            _recovering = true;
 
             if (File.Exists(BackupFilePath)
-                && await TryLoadFileAsync(BackupFilePath, cancellationToken).ConfigureAwait(false) is { } backup)
+                && await TryLoadFileAsync(BackupFilePath, cancellationToken) is { } backup)
             {
                 MigrateAndValidate(backup);
-                Current = backup;
-                await SaveImmediateAsync(cancellationToken).ConfigureAwait(false);
+                Apply(backup);
+                await SaveImmediateAsync(cancellationToken);
                 NotifyChanged(nameof(Current));
                 return Current;
             }
 
             // 3. Backup missing/corrupted -> reset cleanly to defaults
             Logger.Warn("Backup unavailable; resetting to default settings.");
-            Current = ConfigService.CreateDefaultConfigStatic();
+            Apply(ConfigService.CreateDefaultConfigStatic());
             MigrateAndValidate(Current);
-            await SaveImmediateAsync(cancellationToken).ConfigureAwait(false);
+            await SaveImmediateAsync(cancellationToken);
             NotifyChanged(nameof(Current));
             return Current;
         }
 
         // First run: seed defaults
-        Current = ConfigService.CreateDefaultConfigStatic();
+        Apply(ConfigService.CreateDefaultConfigStatic());
         MigrateAndValidate(Current);
-        await SaveImmediateAsync(cancellationToken).ConfigureAwait(false);
+        await SaveImmediateAsync(cancellationToken);
         NotifyChanged(nameof(Current));
         return Current;
     }
@@ -118,53 +139,27 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
     {
         if (_disposed) return;
 
-        _debounceCts?.Cancel();
-        _debounceCts?.Dispose();
-        var cts = new CancellationTokenSource();
-        _debounceCts = cts;
-
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await Task.Delay(500, cts.Token).ConfigureAwait(false);
-                await SaveImmediateAsync(cts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                // Debounced by newer edit.
-            }
-        });
+        _timer.Stop();
+        _timer.Start();
     }
 
     public async Task SaveImmediateAsync(CancellationToken cancellationToken = default)
     {
         if (_disposed) return;
-
+        _timer.Stop();
+        string json = SerializeSnapshot();
         await _saveGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            MigrateAndValidate(Current);
-            Directory.CreateDirectory(Logger.AppDataDirectory);
-
-            // Preserve last good config in config.backup.json before replacing
-            if (File.Exists(ConfigFilePath))
-            {
-                try
-                {
-                    File.Copy(ConfigFilePath, BackupFilePath, overwrite: true);
-                }
-                catch
-                {
-                    // Best-effort backup.
-                }
-            }
-
-            string json = JsonSerializer.Serialize(Current, JsonOptions);
+            Directory.CreateDirectory(Path.GetDirectoryName(ConfigFilePath)!);
             string tempPath = ConfigFilePath + ".tmp";
 
             await File.WriteAllTextAsync(tempPath, json, cancellationToken).ConfigureAwait(false);
-            File.Move(tempPath, ConfigFilePath, overwrite: true);
+            if (!_recovering && File.Exists(ConfigFilePath))
+                File.Replace(tempPath, ConfigFilePath, BackupFilePath);
+            else
+                File.Move(tempPath, ConfigFilePath, overwrite: true);
+            _recovering = false;
         }
         catch (OperationCanceledException)
         {
@@ -186,12 +181,12 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
     {
         try
         {
-            var parsed = JsonSerializer.Deserialize<DockConfig>(json, JsonOptions);
+            var parsed = Parse(json);
             if (parsed is null) return false;
 
             MigrateAndValidate(parsed);
-            Current = parsed;
-            await SaveImmediateAsync().ConfigureAwait(false);
+            Apply(parsed);
+            await SaveImmediateAsync();
 
             Application.Current?.Dispatcher.BeginInvoke(() =>
             {
@@ -210,15 +205,15 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
     public async Task ExportToFileAsync(string destinationPath)
     {
         string json = SerializeSnapshot();
-        await File.WriteAllTextAsync(destinationPath, json).ConfigureAwait(false);
+        await File.WriteAllTextAsync(destinationPath, json);
     }
 
     public async Task<bool> ImportFromFileAsync(string sourcePath)
     {
         try
         {
-            string json = await File.ReadAllTextAsync(sourcePath).ConfigureAwait(false);
-            return await RestoreSnapshotAsync(json).ConfigureAwait(false);
+            string json = await File.ReadAllTextAsync(sourcePath);
+            return await RestoreSnapshotAsync(json);
         }
         catch (Exception ex)
         {
@@ -229,9 +224,9 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
 
     public async Task ResetToDefaultsAsync()
     {
-        Current = ConfigService.CreateDefaultConfigStatic();
+        Apply(ConfigService.CreateDefaultConfigStatic());
         MigrateAndValidate(Current);
-        await SaveImmediateAsync().ConfigureAwait(false);
+        await SaveImmediateAsync();
 
         Application.Current?.Dispatcher.BeginInvoke(() =>
         {
@@ -306,13 +301,27 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
         });
     }
 
+    private static DockConfig? Parse(string json)
+    {
+        using var doc = JsonDocument.Parse(json, new JsonDocumentOptions
+            { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object || !root.EnumerateObject().Any(p =>
+            p.Name.Equals("PinnedApps", StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == JsonValueKind.Array))
+            return null;
+        var value = root.Deserialize<DockConfig>(JsonOptions);
+        if (value is null || value.SchemaVersion is < 1 or > DockConfig.CurrentSchemaVersion ||
+            value.PinnedApps.Any(p => p == null || string.IsNullOrWhiteSpace(p.TargetPath))) return null;
+        return value;
+    }
+
     private async Task<DockConfig?> TryLoadFileAsync(string path, CancellationToken cancellationToken)
     {
         try
         {
-            string json = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
+            string json = await File.ReadAllTextAsync(path, cancellationToken);
             if (string.IsNullOrWhiteSpace(json)) return null;
-            return JsonSerializer.Deserialize<DockConfig>(json, JsonOptions);
+            return Parse(json);
         }
         catch (Exception ex)
         {
@@ -327,8 +336,7 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
         {
             if (File.Exists(ConfigFilePath) && !File.Exists(BackupFilePath))
             {
-                await Task.Run(() => File.Copy(ConfigFilePath, BackupFilePath, overwrite: true), cancellationToken)
-                    .ConfigureAwait(false);
+                await Task.Run(() => File.Copy(ConfigFilePath, BackupFilePath, overwrite: true), cancellationToken);
             }
         }
         catch
@@ -383,39 +391,21 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
             migrated = true;
         }
 
-        // Strict config cleanup: drop any auto-seeded entries missing source == "user" and remove duplicates
-        int removedAuto = 0;
-        int removedDupes = 0;
-        var seenTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var cleaned = new List<PinnedAppConfig>(config.PinnedApps.Count);
-
-        foreach (var item in config.PinnedApps)
+        // User-created duplicates may share paths and arguments. Identity is the pin ID.
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pin in config.PinnedApps)
         {
-            if (!string.Equals(item.Source, "user", StringComparison.OrdinalIgnoreCase))
+            if (string.IsNullOrWhiteSpace(pin.Source)) { pin.Source = "user"; migrated = true; }
+            if (string.IsNullOrWhiteSpace(pin.Id) || !ids.Add(pin.Id))
             {
-                removedAuto++;
-                continue;
+                pin.Id = Guid.NewGuid().ToString("N");
+                ids.Add(pin.Id);
+                migrated = true;
             }
-
-            string normTarget = (item.TargetPath ?? string.Empty).Trim();
-            if (string.IsNullOrWhiteSpace(normTarget) || !seenTargets.Add(normTarget))
-            {
-                removedDupes++;
-                continue;
-            }
-
-            if (string.IsNullOrWhiteSpace(item.Id)) item.Id = Guid.NewGuid().ToString("N");
-            item.Name ??= string.Empty;
-            item.TargetPath = normTarget;
-            cleaned.Add(item);
         }
-
-        if (removedAuto > 0 || removedDupes > 0)
-        {
-            config.PinnedApps = cleaned;
-            migrated = true;
-            Logger.Info($"Config cleanup: removed {removedAuto} auto-seeded item(s) and {removedDupes} duplicate(s).");
-        }
+        config.PinnedApps.RemoveAll(p => !"user".Equals(p.Source, StringComparison.OrdinalIgnoreCase));
+        config.EnabledWidgets = config.EnabledWidgets.Where(w => !string.IsNullOrWhiteSpace(w))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
         // Strict min/max validation
         config.Appearance.IconSize = Math.Clamp(config.Appearance.IconSize, 32.0, 72.0);
@@ -489,9 +479,9 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
     public void Dispose()
     {
         if (_disposed) return;
+        if (_timer.IsEnabled) SaveImmediateAsync().GetAwaiter().GetResult();
         _disposed = true;
-        _debounceCts?.Cancel();
-        _debounceCts?.Dispose();
-        _saveGate.Dispose();
+        _saveGate.Wait();
+        _saveGate.Release();
     }
 }

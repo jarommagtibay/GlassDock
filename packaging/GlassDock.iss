@@ -1,0 +1,60 @@
+#define ProductVersion GetVersionNumbersString("..\artifacts\0.9.2\publish\GlassDock.exe")
+[Setup]
+AppId=GlassDock.jarommagtibay
+AppName=GlassDock
+AppVersion={#ProductVersion}
+AppPublisher=Jarom Magtibay
+AppPublisherURL=https://github.com/jarommagtibay/GlassDock
+DefaultDirName={localappdata}\Programs\GlassDock
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.19041
+WizardStyle=modern
+DisableProgramGroupPage=yes
+OutputDir=..\artifacts\0.9.2
+OutputBaseFilename=GlassDock-Setup
+SetupIconFile=GlassDock.ico
+UninstallDisplayIcon={app}\GlassDock.exe
+VersionInfoVersion={#ProductVersion}
+Compression=lzma2/fast
+AppMutex=Local\GlassDock.SingleInstance.v1
+CloseApplications=no
+
+[Tasks]
+Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
+Name: startup; Description: "Start GlassDock when I sign in"; Flags: unchecked
+
+[Files]
+Source: "..\artifacts\0.9.2\publish\GlassDock.exe"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{userprograms}\GlassDock"; Filename: "{app}\GlassDock.exe"
+Name: "{userdesktop}\GlassDock"; Filename: "{app}\GlassDock.exe"; Tasks: desktopicon
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "GlassDock"; ValueData: """{app}\GlassDock.exe"""; Tasks: startup
+
+[Run]
+Filename: "{app}\GlassDock.exe"; Description: "Open GlassDock"; Flags: postinstall nowait skipifsilent
+
+[UninstallRun]
+Filename: "{app}\GlassDock.exe"; Parameters: "--restore-taskbar"; Flags: runhidden waituntilterminated skipifdoesntexist
+
+[Code]
+function InitializeUninstall(): Boolean;
+begin
+  Result := not CheckForMutexes('Local\GlassDock.SingleInstance.v1');
+  if not Result then
+    SuppressibleMsgBox('Exit GlassDock from its tray menu first.', mbInformation, MB_OK, IDOK);
+end;
+
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+var
+  Entry: String;
+begin
+  if (Step = usUninstall) and
+     RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'GlassDock', Entry) and
+     (CompareText(Entry, '"' + ExpandConstant('{app}\GlassDock.exe') + '"') = 0) then
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'GlassDock');
+end;

@@ -47,14 +47,18 @@
                             </Border>
                         </Grid>
 
-                        <!-- Tier B Optional Live Refracted Liquid Glass Backdrop (only active in Clear style; zero cost in Tier A) -->
+                        <!-- Tier B Optional Live Refracted Liquid Glass Backdrop (Clear and high-quality Frosted Settings) -->
                         <Grid x:Name="PART_LiquidClipHost"
                               IsHitTestVisible="False"
-                              CacheMode="BitmapCache"
                               Visibility="Collapsed">
-                            <Image x:Name="PART_LiquidBackdropImage"
-                                   Stretch="Fill"
-                                   RenderOptions.BitmapScalingMode="Linear" />
+                            <!-- Canvas measures to zero. Only foreground content can size the dock. -->
+                            <Canvas>
+                                <Image x:Name="PART_LiquidBackdropImage"
+                                       Width="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
+                                       Height="{Binding ActualHeight, RelativeSource={RelativeSource TemplatedParent}}"
+                                       Stretch="Fill"
+                                       RenderOptions.BitmapScalingMode="Linear" />
+                            </Canvas>
                         </Grid>
 
                         <!-- Cached static frosted-glass layers (2, 3, 4, 6, 7), clipped cleanly to rounded corners -->
@@ -85,8 +89,7 @@
                                        Opacity="{DynamicResource GlassNoiseOpacity}" />
 
                             <!-- Layer 7: Top Sheen (soft white-to-transparent covering top 35% at 10% opacity) -->
-                            <Grid VerticalAlignment="Top"
-                                  Opacity="{DynamicResource GlassEffectLayerOpacity}">
+                            <Grid Opacity="{DynamicResource GlassEffectLayerOpacity}">
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="35*" />
                                     <RowDefinition Height="65*" />
@@ -94,23 +97,11 @@
                                 <Border Grid.Row="0"
                                         Background="{DynamicResource GlassTopSheenBrush}" />
                             </Grid>
-
-                            <!-- Thin luminous top bevel lens line (refractive glass curve cue) -->
-                            <Border VerticalAlignment="Top"
-                                    Height="1"
-                                    Margin="14,1.5,14,0"
-                                    Background="{DynamicResource GlassLensLineBrush}"
-                                    Opacity="{DynamicResource GlassEffectLayerOpacity}" />
-
-                            <!-- Layer 6: Inner Glow (inset 1px white 8% border just inside specular edge) -->
-                            <Border Margin="1"
-                                    CornerRadius="{TemplateBinding InnerCornerRadius}"
-                                    BorderThickness="1"
-                                    BorderBrush="{DynamicResource GlassInnerGlowBrush}" />
                         </Grid>
 
                         <!-- Interactive Cursor-Reactive Specular Highlight Arc (separate from static cache; 0% CPU at idle) -->
                         <Grid x:Name="PART_SpecularClipHost" IsHitTestVisible="False">
+                            <Canvas>
                             <Border x:Name="PART_SpecularArc"
                                     Width="210"
                                     Height="34"
@@ -120,12 +111,8 @@
                                     CornerRadius="999"
                                     Background="{DynamicResource GlassSpecularArcBrush}"
                                     Opacity="0" />
+                            </Canvas>
                         </Grid>
-
-                        <!-- Foreground Content (unclipped so rising 1.6x dock icons never clip and never invalidate glass cache) -->
-                        <ContentPresenter Margin="{TemplateBinding Padding}"
-                                          HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                          VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
 
                         <!-- Outer subtle dark refractive rim (1px around perimeter for cut-glass depth) -->
                         <Border Margin="-1"
@@ -141,6 +128,11 @@
                                 BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
                                 SnapsToDevicePixels="True"
                                 IsHitTestVisible="False" />
+
+                        <!-- Foreground Content (unclipped so rising 1.6x dock icons never clip and never invalidate glass cache) -->
+                        <ContentPresenter Margin="{TemplateBinding Padding}"
+                                          HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
                     </Grid>
                 </ControlTemplate>
             </Setter.Value>
