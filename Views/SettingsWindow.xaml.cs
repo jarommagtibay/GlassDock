@@ -41,12 +41,14 @@ public partial class SettingsWindow : Window
         new("Wallpaper adaptive tint", "Look", "Wallpaper adaptive tint", "background color blend"),
         new("Show GlassDock in screenshots and recordings", "Look", "Show GlassDock in screenshots", "capture screen recording fallback wda"),
         // Dock
+        new("Auto-fit icon size", "Dock", "Auto-fit icon size", "match taskbar height fit icons"),
         new("Icon size", "Dock", "Icon size", "scale pixels dock size"),
         new("Magnification", "Dock", "Magnification", "hover zoom macos bounce"),
         new("Icon spacing", "Dock", "Icon spacing", "gap padding"),
         new("Position", "Dock", "Position", "bottom left right edge"),
         new("Screen edge margin", "Dock", "Screen edge margin", "gap offset bottom"),
         new("Reserve screen space", "Dock", "Reserve screen space", "appbar maximize work area"),
+        new("Reserved space", "Dock", "Reserved space", "match windows taskbar fit dock custom dips"),
         new("Auto-hide dock", "Dock", "Auto-hide dock", "hide overlap slide"),
         new("Auto-hide delay", "Dock", "Auto-hide delay", "timer seconds hover"),
         new("Hide Windows taskbar", "Dock", "Hide Windows taskbar", "replace taskbar shell"),
@@ -73,6 +75,8 @@ public partial class SettingsWindow : Window
         new("Clipboard History", "Widgets", "Clipboard History", "copy paste snippets"),
         new("Pomodoro Timer", "Widgets", "Pomodoro", "focus break timer minutes"),
         new("System Monitor", "Widgets", "System Monitor", "cpu ram network graph"),
+        // Tray
+        new("System Tray chevron & flyout", "Tray", "Show System Tray", "tray icons hidden overflow notification chevron bar flyout hide"),
         // About
         new("Open Config Folder", "About", "Open Config Folder", "appdata json file"),
         new("Diagnostics", "About", "Diagnostics", "debug windows filter fallback glass report"),
@@ -331,6 +335,7 @@ public partial class SettingsWindow : Window
             case "Look": TabLook.IsChecked = true; break;
             case "Dock": TabDock.IsChecked = true; break;
             case "Widgets": TabWidgets.IsChecked = true; break;
+            case "Tray": TabTray.IsChecked = true; break;
             case "About": TabAbout.IsChecked = true; break;
             default: tabKey = "Items"; TabItems.IsChecked = true; break;
         }
@@ -401,6 +406,7 @@ public partial class SettingsWindow : Window
                 "Look" => Settings.LookPageBuilder.Build(this),
                 "Dock" => Settings.DockPageBuilder.Build(this),
                 "Widgets" => Settings.WidgetsPageBuilder.Build(this),
+                "Tray" => Settings.TrayPageBuilder.Build(this),
                 "About" => Settings.AboutPageBuilder.Build(this),
                 _ => new TextBlock { Text = tabKey }
             };
@@ -420,6 +426,7 @@ public partial class SettingsWindow : Window
         TabLook.IsChecked == true ? "Look"
         : TabDock.IsChecked == true ? "Dock"
         : TabWidgets.IsChecked == true ? "Widgets"
+        : TabTray.IsChecked == true ? "Tray"
         : TabAbout.IsChecked == true ? "About"
         : "Items";
 

@@ -494,6 +494,15 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
                 config.Appearance.WallpaperAdaptiveTint = false;
             }
 
+            if (config.SchemaVersion < 6)
+            {
+                // Schema v6: Per-monitor native taskbar thickness matching + auto-fit icon sizing
+                config.Behavior.ReservedSpaceMode = ReservedSpaceMode.MatchWindowsTaskbar;
+                config.Behavior.CustomReservedSpaceDips = 48.0;
+                config.Behavior.AutoFitIconSize = true;
+                config.Behavior.MonitorTaskbarMetrics ??= [];
+            }
+
             config.SchemaVersion = DockConfig.CurrentSchemaVersion;
             migrated = true;
         }
@@ -520,7 +529,7 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
         // Strict min/max validation
-        config.Appearance.IconSize = Math.Clamp(config.Appearance.IconSize, 32.0, 72.0);
+        config.Appearance.IconSize = Math.Clamp(config.Appearance.IconSize, 28.0, 72.0);
         config.Appearance.MagnificationScale = Math.Clamp(config.Appearance.MagnificationScale, 1.0, 2.0);
         config.Appearance.IconSpacing = Math.Clamp(config.Appearance.IconSpacing, 2.0, 14.0);
         config.Appearance.CornerRadius = Math.Clamp(config.Appearance.CornerRadius, 8.0, 32.0);
@@ -540,6 +549,14 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
         }
 
         config.Behavior.AutoHideDelaySeconds = Math.Clamp(config.Behavior.AutoHideDelaySeconds, 0.0, 1.0);
+        config.Behavior.CustomReservedSpaceDips = Math.Clamp(config.Behavior.CustomReservedSpaceDips, 32.0, 120.0);
+        config.Behavior.MonitorTaskbarMetrics ??= [];
+        config.Behavior.TrayIconPreferences ??= [];
+        foreach (var m in config.Behavior.MonitorTaskbarMetrics)
+        {
+            m.ThicknessPx = Math.Clamp(m.ThicknessPx, 24, 320);
+            m.DpiScale = Math.Clamp(m.DpiScale, 0.75, 4.0);
+        }
         if (string.IsNullOrWhiteSpace(config.Behavior.SettingsHotkey))
         {
             config.Behavior.SettingsHotkey = "Ctrl+Alt+D";
@@ -550,7 +567,7 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
 
         config.SettingsWindow.Width = Math.Clamp(config.SettingsWindow.Width, 720.0, 1400.0);
         config.SettingsWindow.Height = Math.Clamp(config.SettingsWindow.Height, 500.0, 980.0);
-        if (config.SettingsWindow.LastPage is not ("Items" or "Look" or "Dock" or "Widgets" or "About"))
+        if (config.SettingsWindow.LastPage is not ("Items" or "Look" or "Dock" or "Widgets" or "Tray" or "About"))
         {
             config.SettingsWindow.LastPage = "Items";
         }

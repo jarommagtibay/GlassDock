@@ -44,6 +44,12 @@ public partial class WidgetPopupWindow : Window
         PopupGlassPanel.TintOverrideBrush = tintOverride;
         PopupGlassPanel.BackdropImageSource = backdropImage;
 
+        if (string.Equals(widgetId, "system-tray", StringComparison.OrdinalIgnoreCase))
+        {
+            PopupGlassPanel.CornerRadius = new CornerRadius(18);
+            PopupGlassPanel.Padding = new Thickness(10);
+        }
+
         _liquidCapture = new DesktopBackdropCaptureService(this, GetPopupPanelScreenRectPx, freezeOnOpenMode: true);
         _liquidCapture.FrameUpdated += OnPopupLiquidFrameUpdated;
         _liquidCapture.CaptureFailed += _ => PopupGlassPanel.DisableLiquidGlass();
@@ -85,8 +91,8 @@ public partial class WidgetPopupWindow : Window
         {
             PositionRelativeToAnchor(anchorElement, dockPosition);
             StartPopupLiquidGlass();
-            // Downloads loads asynchronously and media sessions can appear or end while open.
-            if (OwnerWidgetId is "stack-downloads" or "media")
+            // Downloads/Tray load asynchronously and media sessions can appear or end while open.
+            if (OwnerWidgetId is "stack-downloads" or "media" or "system-tray")
                 SizeChanged += (_, _) =>
                 {
                     if (!_isClosing && anchorElement.IsLoaded)
@@ -165,12 +171,14 @@ public partial class WidgetPopupWindow : Window
         }
 
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var dur = TimeSpan.FromMilliseconds(180);
+        bool isTrayFlyout = string.Equals(OwnerWidgetId, "system-tray", StringComparison.OrdinalIgnoreCase);
+        var dur = TimeSpan.FromMilliseconds(isTrayFlyout ? 150 : 180);
+        double startScale = isTrayFlyout ? 0.97 : 0.96;
 
         PopupGlassPanel.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, dur) { EasingFunction = ease });
-        PopupScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.96, 1.0, dur) { EasingFunction = ease });
-        PopupScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.96, 1.0, dur) { EasingFunction = ease });
-        PopupSlide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, 0, dur) { EasingFunction = ease });
+        PopupScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(startScale, 1.0, dur) { EasingFunction = ease });
+        PopupScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(startScale, 1.0, dur) { EasingFunction = ease });
+        PopupSlide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(isTrayFlyout ? 6 : 8, 0, dur) { EasingFunction = ease });
     }
 
     private void OnCloseButtonClick(object sender, RoutedEventArgs e) => SafeClose();
@@ -198,14 +206,16 @@ public partial class WidgetPopupWindow : Window
         }
 
         var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
-        var dur = TimeSpan.FromMilliseconds(120);
+        bool isTrayFlyout = string.Equals(OwnerWidgetId, "system-tray", StringComparison.OrdinalIgnoreCase);
+        var dur = TimeSpan.FromMilliseconds(isTrayFlyout ? 150 : 120);
+        double endScale = isTrayFlyout ? 0.97 : 0.96;
 
         var fade = new DoubleAnimation(1, 0, dur) { EasingFunction = ease };
         fade.Completed += (_, _) => CloseImmediately();
 
         PopupGlassPanel.BeginAnimation(OpacityProperty, fade);
-        PopupScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.0, 0.96, dur) { EasingFunction = ease });
-        PopupScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.0, 0.96, dur) { EasingFunction = ease });
+        PopupScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.0, endScale, dur) { EasingFunction = ease });
+        PopupScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.0, endScale, dur) { EasingFunction = ease });
     }
 
     private void CloseImmediately()

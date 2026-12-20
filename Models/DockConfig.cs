@@ -80,6 +80,35 @@ public enum PerformanceMode
     BatterySaver
 }
 
+public enum ReservedSpaceMode
+{
+    MatchWindowsTaskbar,
+    FitDock,
+    Custom
+}
+
+public enum TrayIconVisibility
+{
+    KeepInFlyout,
+    ShowInBar,
+    Hide
+}
+
+public sealed class TrayIconPreference
+{
+    public string Key { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public TrayIconVisibility Visibility { get; set; } = TrayIconVisibility.KeepInFlyout;
+}
+
+public sealed class MonitorTaskbarMetric
+{
+    public string MonitorKey { get; set; } = string.Empty;
+    public int ThicknessPx { get; set; } = 48;
+    public double DpiScale { get; set; } = 1.0;
+    public DockPosition Edge { get; set; } = DockPosition.Bottom;
+}
+
 [JsonConverter(typeof(JsonStringEnumConverter))]
 public enum DockItemType
 {
@@ -93,7 +122,7 @@ public enum DockItemType
 
 public sealed class DockConfig
 {
-    public const int CurrentSchemaVersion = 5;
+    public const int CurrentSchemaVersion = 6;
 
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
     public AppearanceConfig Appearance { get; set; } = new();
@@ -150,6 +179,10 @@ public sealed class BehaviorConfig
     public bool AutoHide { get; set; } = false;
     public double AutoHideDelaySeconds { get; set; } = 0.45;
     public bool ReserveScreenSpace { get; set; } = true;
+    public ReservedSpaceMode ReservedSpaceMode { get; set; } = ReservedSpaceMode.MatchWindowsTaskbar;
+    public double CustomReservedSpaceDips { get; set; } = 48.0;
+    public bool AutoFitIconSize { get; set; } = true;
+    public List<MonitorTaskbarMetric> MonitorTaskbarMetrics { get; set; } = [];
     public bool HideWindowsTaskbar { get; set; } = true;
     public bool ShowRunningDots { get; set; } = true;
     public bool ShowLabels { get; set; } = true;
@@ -161,6 +194,7 @@ public sealed class BehaviorConfig
     public bool ShowTaskViewButton { get; set; } = false;
     public bool ShowNotificationCenterButton { get; set; } = false;
     public bool ShowTrayButton { get; set; } = false;
+    public List<TrayIconPreference> TrayIconPreferences { get; set; } = [];
     public bool ExperimentalGenieEffect { get; set; } = false;
     public string SettingsHotkey { get; set; } = "Ctrl+Alt+D";
 }

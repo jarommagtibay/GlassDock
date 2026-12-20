@@ -182,6 +182,12 @@
                                     <TextBlock Text="Widgets" VerticalAlignment="Center" />
                                 </StackPanel>
                             </RadioButton>
+                            <RadioButton x:Name="TabTray" Style="{StaticResource SidebarTabStyle}" AutomationProperties.Name="Tray" Checked="OnTabChecked">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE70E;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="15" Margin="0,0,10,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="Tray" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </RadioButton>
                             <RadioButton x:Name="TabAbout" Style="{StaticResource SidebarTabStyle}" AutomationProperties.Name="About" Checked="OnTabChecked">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="&#xE946;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="15" Margin="0,0,10,0" VerticalAlignment="Center" />

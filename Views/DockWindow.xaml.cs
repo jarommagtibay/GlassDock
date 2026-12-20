@@ -62,12 +62,15 @@ public partial class DockWindow : Window
     private bool _isClosing;
     private bool _isSyncingPosition;
     private bool _isAutoHidden;
+    private bool _isFullscreenHidden;
     private bool _isContextMenuOpen;
+    private double _effectiveEdgeMarginDip = 12.0;
 
     public ObservableCollection<DockItemModel> PinnedItems { get; } = [];
     public ObservableCollection<DockItemModel> RunningItems { get; } = [];
     public ObservableCollection<DockWidgetSlot> WidgetSlots { get; } = [];
     public ObservableCollection<DockItemModel> SystemItems { get; } = [];
+    public ObservableCollection<TrayIconItem> TrayBarItems { get; } = [];
 
     public IReadOnlyList<WidgetDescriptor> AvailableWidgets => _widgetManager.AvailableWidgets;
 
@@ -76,6 +79,9 @@ public partial class DockWindow : Window
 
     public static readonly DependencyProperty IconSlotMarginProperty =
         DependencyProperty.Register(nameof(IconSlotMargin), typeof(Thickness), typeof(DockWindow), new PropertyMetadata(new Thickness(3, 0, 3, 0)));
+
+    public static readonly DependencyProperty IconHostBottomMarginProperty =
+        DependencyProperty.Register(nameof(IconHostBottomMargin), typeof(Thickness), typeof(DockWindow), new PropertyMetadata(new Thickness(0, 0, 0, 8)));
 
     public static readonly DependencyProperty DockOrientationProperty =
         DependencyProperty.Register(nameof(DockOrientation), typeof(Orientation), typeof(DockWindow), new PropertyMetadata(Orientation.Horizontal));
@@ -91,6 +97,7 @@ public partial class DockWindow : Window
 
     public double IconSize { get => (double)GetValue(IconSizeProperty); set => SetValue(IconSizeProperty, value); }
     public Thickness IconSlotMargin { get => (Thickness)GetValue(IconSlotMarginProperty); set => SetValue(IconSlotMarginProperty, value); }
+    public Thickness IconHostBottomMargin { get => (Thickness)GetValue(IconHostBottomMarginProperty); set => SetValue(IconHostBottomMarginProperty, value); }
     public Orientation DockOrientation { get => (Orientation)GetValue(DockOrientationProperty); set => SetValue(DockOrientationProperty, value); }
     public bool UseUniformIconPlates { get => (bool)GetValue(UseUniformIconPlatesProperty); set => SetValue(UseUniformIconPlatesProperty, value); }
     public bool ShowRunningDots { get => (bool)GetValue(ShowRunningDotsProperty); set => SetValue(ShowRunningDotsProperty, value); }
@@ -146,6 +153,7 @@ public partial class DockWindow : Window
         RunningAppsItemsControl.ItemsSource = RunningItems;
         WidgetsItemsControl.ItemsSource = WidgetSlots;
         SystemItemsControl.ItemsSource = SystemItems;
+        TrayBarItemsControl.ItemsSource = TrayBarItems;
 
         RegisterWidgets();
 
@@ -263,7 +271,32 @@ public partial class DockWindow : Window
 
     private void ApplyAppearanceProperties()
     {
-        IconSize = _config.Appearance.IconSize;
+        double targetIconSize = _config.Appearance.IconSize;
+        double targetEdgeMargin = _config.Appearance.ScreenEdgeMargin;
+        Thickness pillPad = new(10, 8, 10, 6);
+        Thickness hostBottomMargin = new(0, 0, 0, 8);
+        double cornerRadius = _config.Appearance.CornerRadius;
+
+        // Auto-fit icon size & spacing inside reserved space when enabled (Match taskbar or Custom)
+        if (_config.Behavior.AutoFitIconSize
+            && _config.Behavior.ReservedSpaceMode is ReservedSpaceMode.MatchWindowsTaskbar or ReservedSpaceMode.Custom)
+        {
+            double reservedDip = GetTargetReservedThicknessDip();
+            var fit = TaskbarHelper.ComputeAutoFitMetrics(reservedDip, _config.Appearance.ScreenEdgeMargin);
+            targetIconSize = fit.IconSizeDip;
+            targetEdgeMargin = fit.EdgeMarginDip;
+            pillPad = new Thickness(fit.PillPadHorizontalDip, fit.PillPadTopDip, fit.PillPadHorizontalDip, fit.PillPadBottomDip);
+            hostBottomMargin = new Thickness(0, 0, 0, fit.DotStripMarginDip);
+
+            double estPillThickness = targetIconSize + fit.DotStripMarginDip + fit.PillPadTopDip + fit.PillPadBottomDip;
+            cornerRadius = Math.Min(cornerRadius, Math.Max(10.0, Math.Floor(estPillThickness * 0.5)));
+        }
+
+        IconSize = targetIconSize;
+        _effectiveEdgeMarginDip = targetEdgeMargin;
+        IconHostBottomMargin = hostBottomMargin;
+        DockPillBorder.Padding = pillPad;
+
         UseUniformIconPlates = _config.Appearance.UniformIconPlates;
         ShowRunningDots = _config.Behavior.ShowRunningDots;
         ShowLabels = _config.Behavior.ShowLabels;
@@ -272,9 +305,22 @@ public partial class DockWindow : Window
         bool isVertical = _config.Behavior.Position is DockPosition.Left or DockPosition.Right;
         IconSlotMargin = isVertical ? new Thickness(0, halfGap, 0, halfGap) : new Thickness(halfGap, 0, halfGap, 0);
 
-        _animationController.Configure(_config.Appearance.IconSize, _config.Appearance.MagnificationScale,
+        _animationController.Configure(targetIconSize, _config.Appearance.MagnificationScale,
             _config.Appearance.IconSpacing, _config.Behavior.Position);
-        DockPillBorder.CornerRadius = new CornerRadius(_config.Appearance.CornerRadius);
+        DockPillBorder.CornerRadius = new CornerRadius(cornerRadius);
+    }
+
+    private double GetTargetReservedThicknessDip()
+    {
+        if (_config.Behavior.ReservedSpaceMode == ReservedSpaceMode.Custom)
+        {
+            return Math.Clamp(_config.Behavior.CustomReservedSpaceDips, 32.0, 120.0);
+        }
+
+        var mon = GetAssignedMonitorDescriptor();
+        int px = TaskbarHelper.ResolveNativeTaskbarThicknessPx(mon, _config.Behavior.MonitorTaskbarMetrics);
+        double dpiScale = mon.DpiScale > 0.5 ? mon.DpiScale : 1.0;
+        return px / dpiScale;
     }
 
     private void PopulateStaticItems()
@@ -455,7 +501,15 @@ public partial class DockWindow : Window
     private void OnDisplaySettingsChanged(object? sender, EventArgs e) =>
         Dispatcher.BeginInvoke(() =>
         {
-            if (_isPrimaryInstance) TaskbarHelper.ReapplyIfHidden();
+            if (_isPrimaryInstance)
+            {
+                if (TaskbarHelper.CaptureAndPersistTaskbarMetrics(_config))
+                {
+                    (Application.Current as App)?.SettingsService?.ScheduleDebouncedSave();
+                }
+                TaskbarHelper.ReapplyIfHidden();
+            }
+            ApplyAppearanceProperties();
             PositionDockAndSyncBackdrop();
             UpdateAppBarReservation();
         });
@@ -463,7 +517,15 @@ public partial class DockWindow : Window
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
     {
         base.OnDpiChanged(oldDpi, newDpi);
-        if (_isPrimaryInstance) TaskbarHelper.ReapplyIfHidden();
+        if (_isPrimaryInstance)
+        {
+            if (TaskbarHelper.CaptureAndPersistTaskbarMetrics(_config))
+            {
+                (Application.Current as App)?.SettingsService?.ScheduleDebouncedSave();
+            }
+            TaskbarHelper.ReapplyIfHidden();
+        }
+        ApplyAppearanceProperties();
         PositionDockAndSyncBackdrop();
         UpdateAppBarReservation();
     }
@@ -496,7 +558,7 @@ public partial class DockWindow : Window
             double pillHeightDip = DockPillBorder.ActualHeight;
             if (pillWidthDip <= 0 || pillHeightDip <= 0) return;
 
-            double edgeMarginDip = _config.Appearance.ScreenEdgeMargin;
+            double edgeMarginDip = _effectiveEdgeMarginDip;
 
             double pillLeftDip;
             double pillTopDip;
@@ -563,7 +625,11 @@ public partial class DockWindow : Window
         if (_taskbarCreatedMsg != 0 && msg == _taskbarCreatedMsg)
         {
             if (_isPrimaryInstance) TaskbarHelper.ReapplyIfHidden();
-            Dispatcher.BeginInvoke(UpdateAppBarReservation);
+            Dispatcher.BeginInvoke(() =>
+            {
+                UpdateAppBarReservation();
+                if (_config.Behavior.ShowTrayButton) _ = RefreshTrayBarIconsAsync();
+            });
         }
         else if (msg == NativeMethods.WM_WINDOWPOSCHANGED && !_isSyncingPosition && _backdropWindow.IsAcrylicActive && !_isAutoHidden)
         {
@@ -615,6 +681,15 @@ public partial class DockWindow : Window
         TaskViewButtonSlot.Visibility = _config.Behavior.ShowTaskViewButton ? Visibility.Visible : Visibility.Collapsed;
         NotificationCenterSlot.Visibility = _config.Behavior.ShowNotificationCenterButton ? Visibility.Visible : Visibility.Collapsed;
         TrayButtonSlot.Visibility = _config.Behavior.ShowTrayButton ? Visibility.Visible : Visibility.Collapsed;
+        TrayBarItemsControl.Visibility = _config.Behavior.ShowTrayButton && TrayBarItems.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (_config.Behavior.ShowTrayButton)
+        {
+            _ = RefreshTrayBarIconsAsync();
+        }
+        else if (TrayBarItems.Count > 0)
+        {
+            TrayBarItems.Clear();
+        }
 
         ApplyAppearanceProperties();
         ApplyDockOrientation();
@@ -673,16 +748,21 @@ public partial class DockWindow : Window
         }
     }
 
-    private (NativeMethods.RECT WorkAreaPx, NativeMethods.RECT MonitorBoundsPx) GetAssignedMonitorRects()
+    private MonitorDescriptor GetAssignedMonitorDescriptor()
     {
         var monitors = MonitorHelper.GetAllMonitors();
         if (_monitorIndex >= 0 && _monitorIndex < monitors.Count)
         {
-            var m = monitors[_monitorIndex];
-            return (m.WorkAreaPx, m.MonitorBoundsPx);
+            return monitors[_monitorIndex];
         }
 
-        return WindowBackdropHelper.GetPrimaryMonitorRects();
+        return monitors[0];
+    }
+
+    private (NativeMethods.RECT WorkAreaPx, NativeMethods.RECT MonitorBoundsPx) GetAssignedMonitorRects()
+    {
+        var m = GetAssignedMonitorDescriptor();
+        return (m.WorkAreaPx, m.MonitorBoundsPx);
     }
 
     private void UpdateAppBarReservation()
@@ -698,15 +778,32 @@ public partial class DockWindow : Window
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero) return;
 
+        var mon = GetAssignedMonitorDescriptor();
         var dpi = VisualTreeHelper.GetDpi(this);
-        var (_, monBoundsPx) = GetAssignedMonitorRects();
         bool vertical = _config.Behavior.Position != DockPosition.Bottom;
-        double thickness = vertical ? DockPillBorder.ActualWidth : DockPillBorder.ActualHeight;
-        double pillThicknessDip = (thickness > 0 ? thickness : IconSize + 16.0)
-                                + _config.Appearance.ScreenEdgeMargin;
-        int thicknessPx = (int)Math.Round(pillThicknessDip * (vertical ? dpi.DpiScaleX : dpi.DpiScaleY));
+        double axisDpi = vertical
+            ? (dpi.DpiScaleX > 0 ? dpi.DpiScaleX : mon.DpiScale)
+            : (dpi.DpiScaleY > 0 ? dpi.DpiScaleY : mon.DpiScale);
 
-        _appBarHelper.RegisterOrUpdate(hwnd, _config.Behavior.Position, monBoundsPx, thicknessPx);
+        int thicknessPx;
+        switch (_config.Behavior.ReservedSpaceMode)
+        {
+            case ReservedSpaceMode.MatchWindowsTaskbar:
+                thicknessPx = TaskbarHelper.ResolveNativeTaskbarThicknessPx(mon, _config.Behavior.MonitorTaskbarMetrics);
+                break;
+
+            case ReservedSpaceMode.Custom:
+                thicknessPx = (int)Math.Round(Math.Clamp(_config.Behavior.CustomReservedSpaceDips, 32.0, 120.0) * axisDpi);
+                break;
+
+            default: // FitDock
+                double thickness = vertical ? DockPillBorder.ActualWidth : DockPillBorder.ActualHeight;
+                double pillThicknessDip = (thickness > 0 ? thickness : IconSize + 16.0) + _effectiveEdgeMarginDip;
+                thicknessPx = (int)Math.Round(pillThicknessDip * axisDpi);
+                break;
+        }
+
+        _appBarHelper.RegisterOrUpdate(hwnd, _config.Behavior.Position, mon.MonitorBoundsPx, thicknessPx);
     }
 
     private NativeMethods.RECT GetDockPillScreenRectPx()
@@ -837,6 +934,7 @@ public partial class DockWindow : Window
             _winSearchOpen = searchOpen;
             StartSelectionPlate.Tag = _startMenuOpen;
             SearchSelectionPlate.Tag = _quickLauncherOpen || _winSearchOpen;
+            SyncOverlaySelectionExclusivity();
         });
     }
 
@@ -845,6 +943,7 @@ public partial class DockWindow : Window
         if (sender is Grid slot)
         {
             SetShellButtonPressed(slot, true);
+            SnapSelectionPlateInstantOn(slot);
             PlayWhiteTapPulseOnElement(slot);
         }
     }
@@ -874,6 +973,7 @@ public partial class DockWindow : Window
         if (sender is FrameworkElement { DataContext: DockItemModel item } slot)
         {
             item.IsPressed = true;
+            SnapSelectionPlateInstantOn(slot);
             PlayWhiteTapPulseOnElement(slot);
         }
     }
@@ -893,8 +993,31 @@ public partial class DockWindow : Window
         if (sender is FrameworkElement { DataContext: DockWidgetSlot slotModel } slotEl)
         {
             slotModel.IsPressed = true;
+            SnapSelectionPlateInstantOn(slotEl);
             PlayWhiteTapPulseOnElement(slotEl);
         }
+    }
+
+    private static void SnapSelectionPlateInstantOn(DependencyObject slotRoot)
+    {
+        if (FindSelectionPlateBorder(slotRoot) is Border plate)
+        {
+            plate.BeginAnimation(OpacityProperty, null);
+            plate.Opacity = 1.0;
+        }
+    }
+
+    private static Border? FindSelectionPlateBorder(DependencyObject parent)
+    {
+        int count = VisualTreeHelper.GetChildrenCount(parent);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is Border b && b.Name.EndsWith("SelectionPlate", StringComparison.Ordinal)) return b;
+            var nested = FindSelectionPlateBorder(child);
+            if (nested is not null) return nested;
+        }
+        return null;
     }
 
     private void OnWidgetPressUp(object sender, MouseButtonEventArgs e)
@@ -954,6 +1077,100 @@ public partial class DockWindow : Window
         if (e.Key is Key.Enter or Key.Space) { e.Handled = true; OpenTrayIconsPopup(TrayButtonSlot); }
     }
 
+    private async Task RefreshTrayBarIconsAsync()
+    {
+        if (_isClosing || !_config.Behavior.ShowTrayButton) return;
+        try
+        {
+            bool quickSettingsOn = _config.EnabledWidgets.Any(w => w.Equals("quicksettings", StringComparison.OrdinalIgnoreCase));
+            var result = await SystemTrayEnumerationService.EnumerateAsync(_iconCacheService, includeSystemStatusIcons: !quickSettingsOn);
+            if (!_isClosing)
+            {
+                await Dispatcher.InvokeAsync(() => ApplyTrayBarItems(result));
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"Tray bar refresh failed: {ex.Message}");
+        }
+    }
+
+    private void ApplyTrayBarItems(TrayEnumerationResult result)
+    {
+        if (_isClosing || !_config.Behavior.ShowTrayButton)
+        {
+            TrayBarItems.Clear();
+            TrayBarItemsControl.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var prefs = _config.Behavior.TrayIconPreferences;
+        var barIcons = result.Items
+            .Where(it => SystemTrayEnumerationService.ResolveVisibility(it, prefs) == TrayIconVisibility.ShowInBar)
+            .Take(8)
+            .ToList();
+
+        TrayBarItems.Clear();
+        foreach (var icon in barIcons) TrayBarItems.Add(icon);
+        TrayBarItemsControl.Visibility = TrayBarItems.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OnTrayBarItemLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement slot) return;
+        if (slot.ToolTip is ToolTip tip) tip.CustomPopupPlacementCallback = CenterToolTipAboveIcon;
+        if (slot.DataContext is not null && FindDescendantByName(slot, "TrayBarVisualHost") is UIElement host)
+        {
+            var (scale, translate) = AttachMutableTransforms(host);
+            _animationController.RegisterSlot(slot.DataContext, slot, scale, translate);
+            _animationController.RefreshSlotCenters(DockContentPanel);
+        }
+    }
+
+    private void OnTrayBarItemUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: not null } slot) _animationController.UnregisterSlot(slot.DataContext);
+    }
+
+    private void OnTrayBarItemPressDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement slot)
+        {
+            if (FindSelectionPlateBorder(slot) is Border plate) plate.Tag = true;
+            SnapSelectionPlateInstantOn(slot);
+            PlayWhiteTapPulseOnElement(slot);
+        }
+    }
+
+    private void OnTrayBarItemPressUp(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement slot && FindSelectionPlateBorder(slot) is Border plate) plate.Tag = false;
+    }
+
+    private void OnTrayBarItemPressCancel(object sender, MouseEventArgs e)
+    {
+        if (sender is FrameworkElement slot && FindSelectionPlateBorder(slot) is Border plate) plate.Tag = false;
+    }
+
+    private void OnTrayBarItemLeftClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: TrayIconItem item })
+        {
+            e.Handled = true;
+            _animationController.TriggerBounce(item);
+            SystemTrayEnumerationService.ForwardLeftClick(item);
+        }
+    }
+
+    private void OnTrayBarItemRightClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: TrayIconItem item })
+        {
+            e.Handled = true;
+            SystemTrayEnumerationService.ForwardRightClick(item);
+        }
+    }
+
     private void OpenTrayIconsPopup(FrameworkElement anchor)
     {
         _animationController.TriggerBounce(TrayButtonSlot);
@@ -967,10 +1184,16 @@ public partial class DockWindow : Window
         HasActiveWidgetPopup = true;
         _trayPopupOpen = true;
         TraySelectionPlate.Tag = true;
+        SyncOverlaySelectionExclusivity();
 
         WidgetPopupWindow? popupRef = null;
-        var view = TrayIconsPopupBuilder.CreateView(_iconCacheService, () => popupRef?.SafeClose());
-        popupRef = new WidgetPopupWindow("system-tray", "System Tray", view, () =>
+        var view = TrayIconsPopupBuilder.CreateView(
+            _config,
+            _iconCacheService,
+            () => popupRef?.SafeClose(),
+            result => Dispatcher.BeginInvoke(() => ApplyTrayBarItems(result)));
+
+        popupRef = new WidgetPopupWindow("system-tray", string.Empty, view, () =>
         {
             _trayPopupOpen = false;
             TraySelectionPlate.Tag = false;
@@ -979,6 +1202,7 @@ public partial class DockWindow : Window
                 _activeWidgetPopup = null;
                 HasActiveWidgetPopup = false;
             }
+            SyncOverlaySelectionExclusivity();
         });
 
         _activeWidgetPopup = popupRef;
@@ -1142,8 +1366,38 @@ public partial class DockWindow : Window
         bool launched = _runningAppsService.HandleDockItemClick(item, forceNewInstance);
         if (launched)
         {
+            BeginLaunchSelection(item);
             _animationController.TriggerBounce(item);
             PlayIconGlowRipple(item, isLaunchRipple: true);
+        }
+    }
+
+    private void BeginLaunchSelection(DockItemModel item)
+    {
+        foreach (var p in PinnedItems) { if (!ReferenceEquals(p, item)) p.IsLaunching = false; }
+        foreach (var r in RunningItems) { if (!ReferenceEquals(r, item)) r.IsLaunching = false; }
+        item.IsLaunching = true;
+
+        // Keep plate active while app launches; clear once it takes focus or after 3.5s safety timeout
+        _ = Task.Delay(3500).ContinueWith(_ =>
+        {
+            if (!_isClosing) Dispatcher.BeginInvoke(() => item.IsLaunching = false);
+        });
+    }
+
+    private bool HasExclusiveDockOverlayOpen() =>
+        HasActiveWidgetPopup || _quickLauncherOpen || _trayPopupOpen || _startMenuOpen || _winSearchOpen;
+
+    private void SyncOverlaySelectionExclusivity()
+    {
+        if (HasExclusiveDockOverlayOpen())
+        {
+            foreach (var p in PinnedItems) { p.IsFocused = false; p.IsLaunching = false; }
+            foreach (var r in RunningItems) { r.IsFocused = false; r.IsLaunching = false; }
+        }
+        else
+        {
+            ReconcileRunningApps(_runningAppsService.CurrentApps);
         }
     }
 
@@ -1157,20 +1411,33 @@ public partial class DockWindow : Window
         _config.Appearance.Performance == PerformanceMode.BatterySaver
         || (_config.Appearance.Performance == PerformanceMode.Auto && GlassWindowHelper.IsBatterySaverActive());
 
-    private void OnSuspendStateChanged(bool suspended, string reason)
+    private void OnSuspendStateChanged(bool suspended, bool isFullscreen, string reason)
     {
-        if (_isClosing || _isSuspended == suspended) return;
+        if (_isClosing) return;
+        bool wasFullscreenHidden = _isFullscreenHidden;
+        bool stateChanged = _isSuspended != suspended || _isFullscreenHidden != isFullscreen;
+        if (!stateChanged) return;
+
         _isSuspended = suspended;
 
         if (suspended)
         {
-            Logger.Info($"Suspend mode ON ({reason}): pausing backdrop capture, animations, and timers.");
+            Logger.Info($"Suspend mode ON ({reason}, fullscreen={isFullscreen}): pausing backdrop capture, animations, and timers.");
             _liquidCaptureService.Stop();
             _animationController.EndPointerHover();
             DockPillBorder.ClearSpecularPointer();
             _widgetManager.SetSuspended(true);
             _runningAppsService.SetSuspended(true);
             _autoHideController.SetSuspended(true);
+
+            if (isFullscreen && !wasFullscreenHidden)
+            {
+                _isFullscreenHidden = true;
+                CloseActiveWidgetPopup();
+                Topmost = false;
+                if (_backdropWindow.IsVisible) _backdropWindow.Hide();
+                AnimateFullscreenVisibility(hide: true);
+            }
         }
         else
         {
@@ -1178,8 +1445,53 @@ public partial class DockWindow : Window
             _runningAppsService.SetSuspended(false);
             _widgetManager.SetSuspended(false);
             _autoHideController.SetSuspended(false);
+
+            if (wasFullscreenHidden)
+            {
+                _isFullscreenHidden = false;
+                Visibility = Visibility.Visible;
+                Topmost = true;
+                AnimateFullscreenVisibility(hide: false);
+            }
             ApplyTheme(_themeService.CurrentPalette);
         }
+    }
+
+    private void AnimateFullscreenVisibility(bool hide)
+    {
+        bool isVertical = _config.Behavior.Position is DockPosition.Left or DockPosition.Right;
+        double slideDistance = isVertical
+            ? (DockPillBorder.ActualWidth > 0 ? DockPillBorder.ActualWidth : 72.0) + _effectiveEdgeMarginDip + SideMarginDip + 12.0
+            : (DockPillBorder.ActualHeight > 0 ? DockPillBorder.ActualHeight : 72.0) + _effectiveEdgeMarginDip + BottomShadowMarginDip + 12.0;
+
+        if (_config.Behavior.Position == DockPosition.Left) slideDistance = -slideDistance;
+
+        var targetProp = isVertical ? TranslateTransform.XProperty : TranslateTransform.YProperty;
+        if (isVertical) DockSlideTransform.Y = 0; else DockSlideTransform.X = 0;
+
+        if (!GlassWindowHelper.AreAnimationsEnabled())
+        {
+            DockSlideTransform.BeginAnimation(targetProp, null);
+            if (isVertical) DockSlideTransform.X = hide ? slideDistance : 0.0;
+            else DockSlideTransform.Y = hide ? slideDistance : 0.0;
+            if (hide) Visibility = Visibility.Hidden;
+            return;
+        }
+
+        var anim = new DoubleAnimation
+        {
+            To = hide ? slideDistance : 0.0,
+            Duration = TimeSpan.FromMilliseconds(hide ? 200 : 220),
+            EasingFunction = new CubicEase { EasingMode = hide ? EasingMode.EaseInOut : EasingMode.EaseOut }
+        };
+        anim.Completed += (_, _) =>
+        {
+            if (!_isClosing && hide && _isFullscreenHidden)
+            {
+                Visibility = Visibility.Hidden;
+            }
+        };
+        DockSlideTransform.BeginAnimation(targetProp, anim);
     }
 
     /// <summary>
@@ -1424,6 +1736,7 @@ public partial class DockWindow : Window
                 {
                     _quickLauncherOpen = open;
                     SearchSelectionPlate.Tag = _quickLauncherOpen || _winSearchOpen;
+                    SyncOverlaySelectionExclusivity();
                 });
             };
         }
@@ -1475,6 +1788,7 @@ public partial class DockWindow : Window
         HasActiveWidgetPopup = true;
         slot.IsPopupOpen = true;
         slot.SafeNotifyPopupOpened();
+        SyncOverlaySelectionExclusivity();
 
         WidgetPopupWindow? popup = null;
         EventHandler syncDecoration = (_, _) =>
@@ -1498,6 +1812,7 @@ public partial class DockWindow : Window
                     _activeWidgetPopup = null;
                     HasActiveWidgetPopup = false;
                 }
+                SyncOverlaySelectionExclusivity();
             },
             slot.Widget.PopupTintBrush,
             slot.Widget.PopupBackdropImage);
@@ -1587,6 +1902,8 @@ public partial class DockWindow : Window
         var matchedGroupKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // 1. Match running apps to visible pinned items (one icon, never duplicated)
+        bool overlayActive = HasExclusiveDockOverlayOpen();
+        bool anyAppFocused = !overlayActive && runningGroups.Any(g => g.Windows.Any(w => w.IsFocused));
         foreach (var pinned in PinnedItems)
         {
             var match = runningGroups.FirstOrDefault(g => MatchesPinnedConfig(pinned.TargetPath, pinned.IsUwp, g));
@@ -1594,7 +1911,9 @@ public partial class DockWindow : Window
             {
                 matchedGroupKeys.Add(match.GroupKey);
                 pinned.IsRunning = true;
-                pinned.IsFocused = match.Windows.Any(w => w.IsFocused);
+                bool focusedNow = !overlayActive && match.Windows.Any(w => w.IsFocused);
+                pinned.IsFocused = focusedNow;
+                if (focusedNow || anyAppFocused) pinned.IsLaunching = false;
                 pinned.ProcessId = match.PrimaryProcessId;
                 pinned.ProcessName = match.ProcessName;
                 pinned.ActiveWindowHandle = match.ActiveWindowHandle;
@@ -1652,7 +1971,8 @@ public partial class DockWindow : Window
             if (existing is not null)
             {
                 existing.IsRunning = true;
-                existing.IsFocused = group.Windows.Any(w => w.IsFocused);
+                existing.IsFocused = !overlayActive && group.Windows.Any(w => w.IsFocused);
+                if (existing.IsFocused || anyAppFocused) existing.IsLaunching = false;
                 existing.ProcessId = group.PrimaryProcessId;
                 existing.ProcessName = group.ProcessName;
                 existing.ActiveWindowHandle = group.ActiveWindowHandle;
@@ -1672,7 +1992,7 @@ public partial class DockWindow : Window
                     IsUwp = group.ExecutablePath.StartsWith("shell:"),
                     IsPinned = false,
                     IsRunning = true,
-                    IsFocused = group.Windows.Any(w => w.IsFocused),
+                    IsFocused = !overlayActive && group.Windows.Any(w => w.IsFocused),
                     Name = group.DisplayName,
                     TargetPath = group.ExecutablePath,
                     ProcessId = group.PrimaryProcessId,

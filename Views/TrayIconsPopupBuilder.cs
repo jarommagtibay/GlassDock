@@ -2,134 +2,144 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using GlassDock.Models;
 using GlassDock.Services;
 
 namespace GlassDock.Views;
 
 /// <summary>
-/// Builds the neutral glass System Tray popup shown from the dock's Tray chevron button.
-/// Refreshes strictly on open (and manual refresh button) — zero background polling.
+/// Windows 11-style "Show Hidden Icons" grid flyout in GlassDock's neutral glass:
+/// - 5 icons per row, 36x36 cells, 8px gaps, wrapping cleanly to more rows
+/// - Hover shows neutral plate + GlassToolTipStyle tooltip
+/// - Elevated app icons shown dimmed with "Runs as administrator" tooltip
+/// - Refreshes ONLY when opened (zero polling)
 /// </summary>
 public static class TrayIconsPopupBuilder
 {
-    public static UIElement CreateView(IconCacheService iconCache, Action closePopup)
-    {
-        var root = new StackPanel { Width = 304 };
+    private const int Columns = 5;
+    private const double CellSize = 36.0;
+    private const double CellGap = 8.0;
 
-        var listHost = new StackPanel();
+    public static UIElement CreateView(
+        DockConfig config,
+        IconCacheService iconCache,
+        Action closePopup,
+        Action<TrayEnumerationResult>? onEnumerated = null)
+    {
+        bool quickSettingsOn = config.EnabledWidgets.Any(w => w.Equals("quicksettings", StringComparison.OrdinalIgnoreCase));
+
+        var root = new StackPanel { MinWidth = (Columns * (CellSize + CellGap)) };
+
+        var gridHost = new WrapPanel
+        {
+            MaxWidth = Columns * (CellSize + CellGap),
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+
         var loading = new TextBlock
         {
-            Text = "Reading system tray...",
-            FontSize = 12,
-            Margin = new Thickness(4, 8, 4, 8),
+            Text = "Loading...",
+            FontSize = 11.5,
+            Margin = new Thickness(6, 8, 6, 8),
             Opacity = 0.7
         };
         loading.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
-        listHost.Children.Add(loading);
+        gridHost.Children.Add(loading);
 
-        var scroll = new ScrollViewer
-        {
-            MaxHeight = 290,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Content = listHost
-        };
-        scroll.SetResourceReference(FrameworkElement.StyleProperty, "GlassScrollViewerStyle");
-        root.Children.Add(scroll);
-
-        var footerNote = new TextBlock
-        {
-            Text = "Icons of administrator apps cannot be clicked unless GlassDock runs as administrator.",
-            FontSize = 11,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(4, 10, 4, 2),
-            Opacity = 0.72
-        };
-        footerNote.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
-        root.Children.Add(footerNote);
+        root.Children.Add(gridHost);
 
         async Task PopulateAsync()
         {
-            var result = await SystemTrayEnumerationService.EnumerateAsync(iconCache);
-            listHost.Children.Clear();
+            var result = await SystemTrayEnumerationService.EnumerateAsync(iconCache, includeSystemStatusIcons: !quickSettingsOn);
+            onEnumerated?.Invoke(result);
 
-            if (result.Items.Count == 0)
+            gridHost.Children.Clear();
+
+            var prefs = config.Behavior.TrayIconPreferences;
+            var flyoutItems = result.Items
+                .Where(it => SystemTrayEnumerationService.ResolveVisibility(it, prefs) == TrayIconVisibility.KeepInFlyout)
+                .ToList();
+
+            // If every discovered icon is pinned to the bar (none left for flyout), show all non-hidden icons in the flyout too
+            if (flyoutItems.Count == 0 && result.Items.Count > 0)
             {
+                flyoutItems = result.Items
+                    .Where(it => SystemTrayEnumerationService.ResolveVisibility(it, prefs) != TrayIconVisibility.Hide)
+                    .ToList();
+            }
+
+            if (flyoutItems.Count == 0)
+            {
+                var emptyStack = new StackPanel { Width = 248, Margin = new Thickness(4) };
                 var emptyText = new TextBlock
                 {
-                    Text = "Tray icons aren't available on this Windows build.",
-                    FontSize = 13,
+                    Text = "Tray icons aren't available on this Windows build",
+                    FontSize = 12.5,
                     FontWeight = FontWeights.Medium,
                     TextWrapping = TextWrapping.Wrap,
-                    Margin = new Thickness(4, 8, 4, 4)
+                    Margin = new Thickness(0, 2, 0, 4)
                 };
                 emptyText.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
-                listHost.Children.Add(emptyText);
+                emptyStack.Children.Add(emptyText);
 
                 var hintText = new TextBlock
                 {
-                    Text = "Turn off 'Hide Windows taskbar' in Settings > Dock to access the native Windows system tray.",
-                    FontSize = 11.5,
-                    TextWrapping = TextWrapping.Wrap,
-                    Margin = new Thickness(4, 0, 4, 8)
+                    Text = "Turn off 'Hide Windows taskbar' in Settings > Dock to bring back the native Windows tray.",
+                    FontSize = 11,
+                    TextWrapping = TextWrapping.Wrap
                 };
                 hintText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
-                listHost.Children.Add(hintText);
-            }
-            else
-            {
-                foreach (var item in result.Items)
-                {
-                    listHost.Children.Add(BuildTrayRow(item, closePopup));
-                }
+                emptyStack.Children.Add(hintText);
+
+                gridHost.Children.Add(emptyStack);
+                return;
             }
 
-            if (result.OverflowChevron is not null)
+            foreach (var item in flyoutItems)
             {
-                var ovBtn = new Button
-                {
-                    Content = "Open Windows hidden icons",
-                    HorizontalAlignment = HorizontalAlignment.Left,
-                    Margin = new Thickness(4, 8, 4, 2),
-                    Padding = new Thickness(12, 6, 12, 6)
-                };
-                ovBtn.SetResourceReference(FrameworkElement.StyleProperty, "GlassPillButtonStyle");
-                ovBtn.Click += (_, _) =>
-                {
-                    closePopup();
-                    SystemTrayEnumerationService.InvokeOverflowChevron(result.OverflowChevron);
-                };
-                listHost.Children.Add(ovBtn);
+                gridHost.Children.Add(BuildGridCell(item, closePopup));
             }
-
-            footerNote.Text = result.MethodUsed == "UIAutomation"
-                ? "Windows 11 XAML tray (UI Automation): left-click activates icons. Turn off 'Hide Windows taskbar' for full native overflow & right-click menus."
-                : "Left-click or right-click an icon to interact. Icons of elevated apps require running GlassDock as administrator.";
         }
 
         _ = PopulateAsync();
         return root;
     }
 
-    private static Border BuildTrayRow(TrayIconItem item, Action closePopup)
+    private static Border BuildGridCell(TrayIconItem item, Action closePopup)
     {
-        var row = new Border
+        var hoverBg = new SolidColorBrush(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF));
+        hoverBg.Freeze();
+        var hoverBorder = new SolidColorBrush(Color.FromArgb(0x47, 0xFF, 0xFF, 0xFF));
+        hoverBorder.Freeze();
+
+        var tip = new ToolTip { Content = item.DisplayTooltip };
+        tip.SetResourceReference(FrameworkElement.StyleProperty, "GlassToolTipStyle");
+
+        var cell = new Border
         {
-            Height = 44,
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(10, 6, 10, 6),
-            Margin = new Thickness(0, 2, 0, 2),
+            Width = CellSize,
+            Height = CellSize,
+            Margin = new Thickness(CellGap / 2.0),
+            CornerRadius = new CornerRadius(9),
             Background = Brushes.Transparent,
+            BorderBrush = Brushes.Transparent,
+            BorderThickness = new Thickness(1),
             Cursor = Cursors.Hand,
-            ToolTip = string.IsNullOrWhiteSpace(item.Tooltip) ? item.Title : item.Tooltip
+            Opacity = item.DisplayOpacity,
+            ToolTip = tip
         };
 
-        row.MouseEnter += (_, _) => row.SetResourceReference(Border.BackgroundProperty, "GlassHoverFillBrush");
-        row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
-
-        var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        cell.MouseEnter += (_, _) =>
+        {
+            cell.Background = hoverBg;
+            cell.BorderBrush = hoverBorder;
+        };
+        cell.MouseLeave += (_, _) =>
+        {
+            cell.Background = Brushes.Transparent;
+            cell.BorderBrush = Brushes.Transparent;
+        };
 
         if (item.Icon is not null)
         {
@@ -138,55 +148,40 @@ public static class TrayIconsPopupBuilder
                 Source = item.Icon,
                 Width = 20,
                 Height = 20,
-                VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Left
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
             };
             RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
-            Grid.SetColumn(img, 0);
-            grid.Children.Add(img);
+            cell.Child = img;
         }
         else
         {
             var glyph = new TextBlock
             {
-                Text = "\uE71D",
-                FontSize = 15,
-                VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Left
+                Text = item.GlyphFallback,
+                FontSize = 16,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
             };
             glyph.SetResourceReference(TextBlock.FontFamilyProperty, "GlassIconFontFamily");
-            glyph.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
-            Grid.SetColumn(glyph, 0);
-            grid.Children.Add(glyph);
+            glyph.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+            cell.Child = glyph;
         }
 
-        var title = new TextBlock
-        {
-            Text = item.Title,
-            FontSize = 13,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        title.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
-        Grid.SetColumn(title, 1);
-        grid.Children.Add(title);
-
-        row.Child = grid;
-
-        row.MouseLeftButtonUp += (_, e) =>
+        cell.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;
             closePopup();
             SystemTrayEnumerationService.ForwardLeftClick(item);
         };
 
-        row.MouseRightButtonUp += (_, e) =>
+        cell.MouseRightButtonUp += (_, e) =>
         {
             e.Handled = true;
             closePopup();
             SystemTrayEnumerationService.ForwardRightClick(item);
         };
 
-        return row;
+        return cell;
     }
 }

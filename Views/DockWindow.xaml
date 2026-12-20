@@ -237,7 +237,7 @@
                           Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
                           HorizontalAlignment="Center"
                           VerticalAlignment="Top"
-                          Margin="0,0,0,8"
+                          Margin="{Binding IconHostBottomMargin, RelativeSource={RelativeSource AncestorType=Window}}"
                           RenderTransformOrigin="0.5,1.0">
                         <Border x:Name="IconGlowRipple" Style="{StaticResource TapPulseStyle}" />
                         <Border x:Name="StartSelectionPlate" Style="{StaticResource SelectionPlateStyle}" />
@@ -274,7 +274,7 @@
                           Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
                           HorizontalAlignment="Center"
                           VerticalAlignment="Top"
-                          Margin="0,0,0,8"
+                          Margin="{Binding IconHostBottomMargin, RelativeSource={RelativeSource AncestorType=Window}}"
                           RenderTransformOrigin="0.5,1.0">
                         <Border x:Name="IconGlowRippleSearch" Style="{StaticResource TapPulseStyle}" />
                         <Border x:Name="SearchSelectionPlate" Style="{StaticResource SelectionPlateStyle}" />
@@ -307,7 +307,7 @@
                           Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
                           HorizontalAlignment="Center"
                           VerticalAlignment="Top"
-                          Margin="0,0,0,8"
+                          Margin="{Binding IconHostBottomMargin, RelativeSource={RelativeSource AncestorType=Window}}"
                           RenderTransformOrigin="0.5,1.0">
                         <Border x:Name="IconGlowRippleTaskView" Style="{StaticResource TapPulseStyle}" />
                         <Border x:Name="TaskViewSelectionPlate" Style="{StaticResource SelectionPlateStyle}" />
@@ -359,6 +359,110 @@
                         Background="{DynamicResource SeparatorBrush}"
                         IsHitTestVisible="False" />
 
+                <!-- Right-hand status area: System Tray chevron + visible-in-bar tray icons (before Clock) -->
+                <Grid x:Name="TrayButtonSlot"
+                      Visibility="Collapsed"
+                      Margin="{Binding IconSlotMargin, RelativeSource={RelativeSource AncestorType=Window}}"
+                      Background="Transparent"
+                      Cursor="Hand"
+                      Focusable="True"
+                      AutomationProperties.Name="Show Hidden Icons"
+                      ToolTipService.IsEnabled="{Binding ShowLabels, RelativeSource={RelativeSource AncestorType=Window}}"
+                      ToolTipService.InitialShowDelay="350"
+                      Loaded="OnShellButtonLoaded"
+                      Unloaded="OnShellButtonUnloaded"
+                      PreviewMouseLeftButtonDown="OnShellButtonPressDown"
+                      PreviewMouseLeftButtonUp="OnShellButtonPressUp"
+                      MouseLeave="OnShellButtonPressCancel"
+                      MouseLeftButtonUp="OnTrayButtonClick"
+                      KeyDown="OnTrayButtonKeyDown">
+                    <Grid.ToolTip>
+                        <ToolTip Style="{StaticResource GlassToolTipStyle}" Placement="Custom" Content="Show hidden icons" />
+                    </Grid.ToolTip>
+                    <Grid x:Name="IconVisualHostTray"
+                          Width="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                          Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Top"
+                          Margin="{Binding IconHostBottomMargin, RelativeSource={RelativeSource AncestorType=Window}}"
+                          RenderTransformOrigin="0.5,1.0">
+                        <Border x:Name="IconGlowRippleTray" Style="{StaticResource TapPulseStyle}" />
+                        <Border x:Name="TraySelectionPlate" Style="{StaticResource SelectionPlateStyle}" />
+                        <TextBlock Text="&#xE70E;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="15"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Grid>
+                </Grid>
+
+                <!-- Icons Windows keeps visible in the bar (or user marked "Show in bar" in Settings > Tray) -->
+                <ItemsControl x:Name="TrayBarItemsControl" Visibility="Collapsed">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="{Binding DockOrientation, RelativeSource={RelativeSource AncestorType=Window}}" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="{x:Type services:TrayIconItem}">
+                            <Grid Margin="{Binding IconSlotMargin, RelativeSource={RelativeSource AncestorType=Window}}"
+                                  Background="Transparent"
+                                  Cursor="Hand"
+                                  Opacity="{Binding DisplayOpacity}"
+                                  ToolTipService.IsEnabled="{Binding ShowLabels, RelativeSource={RelativeSource AncestorType=Window}}"
+                                  ToolTipService.InitialShowDelay="350"
+                                  Loaded="OnTrayBarItemLoaded"
+                                  Unloaded="OnTrayBarItemUnloaded"
+                                  PreviewMouseLeftButtonDown="OnTrayBarItemPressDown"
+                                  PreviewMouseLeftButtonUp="OnTrayBarItemPressUp"
+                                  MouseLeave="OnTrayBarItemPressCancel"
+                                  MouseLeftButtonUp="OnTrayBarItemLeftClick"
+                                  MouseRightButtonUp="OnTrayBarItemRightClick">
+                                <Grid.ToolTip>
+                                    <ToolTip Style="{StaticResource GlassToolTipStyle}" Placement="Custom" Content="{Binding DisplayTooltip}" />
+                                </Grid.ToolTip>
+                                <Grid x:Name="TrayBarVisualHost"
+                                      Width="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                                      Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                                      HorizontalAlignment="Center"
+                                      VerticalAlignment="Top"
+                                      Margin="{Binding IconHostBottomMargin, RelativeSource={RelativeSource AncestorType=Window}}"
+                                      RenderTransformOrigin="0.5,1.0">
+                                    <Border x:Name="IconGlowRippleTrayItem" Style="{StaticResource TapPulseStyle}" />
+                                    <Border x:Name="TrayItemSelectionPlate" Style="{StaticResource SelectionPlateStyle}" />
+                                    <Image Source="{Binding Icon}" Width="20" Height="20" Stretch="Uniform"
+                                           RenderOptions.BitmapScalingMode="HighQuality"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Image.Style>
+                                            <Style TargetType="Image">
+                                                <Style.Triggers>
+                                                    <Trigger Property="Source" Value="{x:Null}">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                    </Trigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Image.Style>
+                                    </Image>
+                                    <TextBlock Text="{Binding GlyphFallback}"
+                                               FontFamily="{StaticResource GlassIconFontFamily}"
+                                               FontSize="16"
+                                               Foreground="{DynamicResource TextPrimaryBrush}"
+                                               HorizontalAlignment="Center"
+                                               VerticalAlignment="Center">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Icon}" Value="{x:Null}">
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </Grid>
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
                 <!-- Modular lazy-loaded widgets -->
                 <ItemsControl x:Name="WidgetsItemsControl"
                               ItemTemplate="{StaticResource DockWidgetTemplate}">
@@ -378,40 +482,6 @@
                         </ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
                 </ItemsControl>
-
-                <!-- Optional System Tray Icons popup button (chevron, default off on Win11 XAML builds) -->
-                <Grid x:Name="TrayButtonSlot"
-                      Visibility="Collapsed"
-                      Margin="{Binding IconSlotMargin, RelativeSource={RelativeSource AncestorType=Window}}"
-                      Background="Transparent"
-                      Cursor="Hand"
-                      Focusable="True"
-                      AutomationProperties.Name="System Tray"
-                      ToolTipService.IsEnabled="{Binding ShowLabels, RelativeSource={RelativeSource AncestorType=Window}}"
-                      ToolTipService.InitialShowDelay="350"
-                      Loaded="OnShellButtonLoaded"
-                      Unloaded="OnShellButtonUnloaded"
-                      PreviewMouseLeftButtonDown="OnShellButtonPressDown"
-                      PreviewMouseLeftButtonUp="OnShellButtonPressUp"
-                      MouseLeave="OnShellButtonPressCancel"
-                      MouseLeftButtonUp="OnTrayButtonClick"
-                      KeyDown="OnTrayButtonKeyDown">
-                    <Grid.ToolTip>
-                        <ToolTip Style="{StaticResource GlassToolTipStyle}" Placement="Custom" Content="Tray" />
-                    </Grid.ToolTip>
-                    <Grid x:Name="IconVisualHostTray"
-                          Width="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
-                          Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
-                          HorizontalAlignment="Center"
-                          VerticalAlignment="Top"
-                          Margin="0,0,0,8"
-                          RenderTransformOrigin="0.5,1.0">
-                        <Border x:Name="IconGlowRippleTray" Style="{StaticResource TapPulseStyle}" />
-                        <Border x:Name="TraySelectionPlate" Style="{StaticResource SelectionPlateStyle}" />
-                        <TextBlock Text="&#xE70E;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="18"
-                                   Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Grid>
-                </Grid>
 
                 <!-- Optional Notification Center button (Win+N, default off) -->
                 <Grid x:Name="NotificationCenterSlot"
@@ -437,7 +507,7 @@
                           Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
                           HorizontalAlignment="Center"
                           VerticalAlignment="Top"
-                          Margin="0,0,0,8"
+                          Margin="{Binding IconHostBottomMargin, RelativeSource={RelativeSource AncestorType=Window}}"
                           RenderTransformOrigin="0.5,1.0">
                         <Border x:Name="IconGlowRippleNotif" Style="{StaticResource TapPulseStyle}" />
                         <Border x:Name="NotifSelectionPlate" Style="{StaticResource SelectionPlateStyle}" />
@@ -470,7 +540,7 @@
                           Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
                           HorizontalAlignment="Center"
                           VerticalAlignment="Top"
-                          Margin="0,0,0,8"
+                          Margin="{Binding IconHostBottomMargin, RelativeSource={RelativeSource AncestorType=Window}}"
                           RenderTransformOrigin="0.5,1.0">
                         <Border x:Name="IconGlowRippleDesktop" Style="{StaticResource TapPulseStyle}" />
                         <Border x:Name="DesktopSelectionPlate" Style="{StaticResource SelectionPlateStyle}" />

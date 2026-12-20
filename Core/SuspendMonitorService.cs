@@ -31,13 +31,15 @@ internal sealed class SuspendMonitorService : IDisposable
     private bool _sessionLocked;
     private bool _displayOff;
     private bool _isSuspended;
+    private bool _isFullscreenSuspended;
     private string _suspendReason = string.Empty;
     private bool _disposed;
 
     public bool IsSuspended => _isSuspended;
+    public bool IsFullscreenSuspended => _isFullscreenSuspended;
     public string SuspendReason => _suspendReason;
 
-    public event Action<bool, string>? SuspendedChanged;
+    public event Action<bool, bool, string>? SuspendedChanged;
 
     public SuspendMonitorService(Dispatcher dispatcher)
     {
@@ -118,21 +120,24 @@ internal sealed class SuspendMonitorService : IDisposable
     {
         if (_disposed) return;
 
-        string? reason = GetActiveSuspendReason();
+        var (reason, isFullscreen) = GetActiveSuspendReason();
         bool shouldSuspend = reason is not null;
 
-        if (shouldSuspend != _isSuspended || (shouldSuspend && reason != _suspendReason))
+        if (shouldSuspend != _isSuspended
+            || isFullscreen != _isFullscreenSuspended
+            || (shouldSuspend && reason != _suspendReason))
         {
             _isSuspended = shouldSuspend;
+            _isFullscreenSuspended = shouldSuspend && isFullscreen;
             _suspendReason = reason ?? string.Empty;
-            SuspendedChanged?.Invoke(_isSuspended, _suspendReason);
+            SuspendedChanged?.Invoke(_isSuspended, _isFullscreenSuspended, _suspendReason);
         }
     }
 
-    private string? GetActiveSuspendReason()
+    private (string? Reason, bool IsFullscreen) GetActiveSuspendReason()
     {
-        if (_sessionLocked) return "Session locked";
-        if (_displayOff) return "Display off";
+        if (_sessionLocked) return ("Session locked", false);
+        if (_displayOff) return ("Display off", false);
 
         try
         {
@@ -141,13 +146,13 @@ internal sealed class SuspendMonitorService : IDisposable
                 switch (state)
                 {
                     case NativeMethods.QUERY_USER_NOTIFICATION_STATE.QUNS_RUNNING_D3D_FULL_SCREEN:
-                        return "D3D fullscreen game";
+                        return ("D3D fullscreen game", true);
                     case NativeMethods.QUERY_USER_NOTIFICATION_STATE.QUNS_BUSY:
-                        return "Fullscreen app (QUNS_BUSY)";
+                        return ("Fullscreen app (QUNS_BUSY)", true);
                     case NativeMethods.QUERY_USER_NOTIFICATION_STATE.QUNS_PRESENTATION_MODE:
-                        return "Presentation mode";
+                        return ("Presentation mode", true);
                     case NativeMethods.QUERY_USER_NOTIFICATION_STATE.QUNS_NOT_PRESENT:
-                        return "User not present";
+                        return ("User not present", false);
                 }
             }
         }
@@ -158,10 +163,10 @@ internal sealed class SuspendMonitorService : IDisposable
 
         if (IsForegroundWindowFullscreen())
         {
-            return "Foreground fullscreen window";
+            return ("Foreground fullscreen window", true);
         }
 
-        return null;
+        return (null, false);
     }
 
     private bool IsForegroundWindowFullscreen()

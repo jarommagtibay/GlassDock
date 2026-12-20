@@ -240,18 +240,18 @@ try
             live.Appearance.ShowInScreenshots &&
             live.EnabledWidgets.Contains("clock") && live.EnabledWidgets.Contains("quicksettings"),
             "Taskbar replacement first-run defaults");
-        foreach (var version in new[] { 1, 2, 3, 4 })
+        foreach (var version in new[] { 1, 2, 3, 4, 5 })
         {
             var json = $$"""{"SchemaVersion":{{version}},"Appearance":{"GlassStyle":"Frosted","GlassQuality":"Low","ReducedTransparency":true,"UniformIconPlates":true},"PinnedApps":[{"TargetPath":"one.exe"},{"TargetPath":"one.exe","Arguments":"two"}]}""";
             Check(await service.RestoreSnapshotAsync(json) && live.PinnedApps.Count == 2 &&
-                live.PinnedApps.All(p => p.Source == "user") && live.SchemaVersion == 5 &&
+                live.PinnedApps.All(p => p.Source == "user") && live.SchemaVersion == 6 &&
                 live.Appearance.GlassStyle == GlassStyleMode.LiquidGlass && !live.Appearance.ReducedTransparency &&
-                !live.Appearance.UniformIconPlates && live.Appearance.GlassTint == GlassTintMode.Neutral,
-                $"Live v{version} migration to v5 neutral LiquidGlass without icon plates");
+                live.Behavior.ReservedSpaceMode == ReservedSpaceMode.MatchWindowsTaskbar && live.Behavior.AutoFitIconSize,
+                $"Live v{version} migration to v6 taskbar-matched LiquidGlass");
         }
         var solidJson = """{"SchemaVersion":3,"Appearance":{"GlassStyle":"Solid"},"PinnedApps":[]}""";
-        Check(await service.RestoreSnapshotAsync(solidJson) && live.SchemaVersion == 5 &&
-            live.Appearance.GlassStyle == GlassStyleMode.LiquidGlass, "Legacy Solid migrates to v5 LiquidGlass");
+        Check(await service.RestoreSnapshotAsync(solidJson) && live.SchemaVersion == 6 &&
+            live.Appearance.GlassStyle == GlassStyleMode.LiquidGlass, "Legacy Solid migrates to v6 LiquidGlass");
         var restoreTwoPins = """{"SchemaVersion":3,"PinnedApps":[{"TargetPath":"one.exe"},{"TargetPath":"one.exe","Arguments":"two"}]}""";
         Check(await service.RestoreSnapshotAsync(restoreTwoPins), "Restore two pins before reset test");
         var before = service.SerializeSnapshot();
@@ -314,5 +314,40 @@ try
     using var suspendMon = new SuspendMonitorService(System.Windows.Threading.Dispatcher.CurrentDispatcher);
     suspendMon.EvaluateNow();
     Check(true, $"SuspendMonitorService evaluated cleanly (suspended={suspendMon.IsSuspended})");
+
+    foreach (double resDip in new[] { 48.0, 60.0, 80.0, 120.0 })
+    {
+        var fit = TaskbarHelper.ComputeAutoFitMetrics(resDip, 12.0);
+        Check(fit.IconSizeDip is >= 28.0 and <= 56.0 && fit.ExpectedTotalThicknessDip <= resDip + 0.01,
+            $"Auto-fit at {resDip} DIPs: icon={fit.IconSizeDip}, total={fit.ExpectedTotalThicknessDip} <= {resDip}");
+    }
+    var mon150 = new MonitorDescriptor(IntPtr.Zero, true, new NativeMethods.RECT { Right = 2560, Bottom = 1440 }, new NativeMethods.RECT { Right = 2560, Bottom = 1368 }, "DISPLAY1", 1.5);
+    Check(TaskbarHelper.ResolveNativeTaskbarThicknessPx(mon150, []) == 72,
+        "48-DIP fallback scales cleanly to 72px at 150% DPI");
+    var savedMetric = new[] { new MonitorTaskbarMetric { MonitorKey = "DISPLAY1", ThicknessPx = 48, DpiScale = 1.0, Edge = DockPosition.Bottom } };
+    Check(TaskbarHelper.ResolveNativeTaskbarThicknessPx(mon150, savedMetric) == 72,
+        "Saved per-monitor taskbar thickness rescales cleanly across DPI change");
+
+    var selModel = new DockItemModel { Id = "test", Name = "Test" };
+    Check(!selModel.IsSelected, "Unselected dock item has no selection plate");
+    selModel.IsPressed = true;
+    Check(selModel.IsSelected, "Pressed dock item activates selection plate");
+    selModel.IsPressed = false;
+    selModel.IsLaunching = true;
+    Check(selModel.IsSelected, "Launching dock item keeps selection plate active until focused");
+    selModel.IsLaunching = false;
+    Check(!selModel.IsSelected, "Selection plate clears cleanly once idle");
+
+    var barItem = new TrayIconItem { Key = "onedrive", Title = "OneDrive", IsVisibleInWindowsBar = true };
+    var ovItem = new TrayIconItem { Key = "steam", Title = "Steam", IsVisibleInWindowsBar = false, IsElevated = true };
+    var trayPrefs = new List<TrayIconPreference> { new() { Key = "onedrive", Name = "OneDrive", Visibility = TrayIconVisibility.Hide } };
+    Check(SystemTrayEnumerationService.ResolveVisibility(barItem, []) == TrayIconVisibility.ShowInBar
+        && SystemTrayEnumerationService.ResolveVisibility(ovItem, []) == TrayIconVisibility.KeepInFlyout
+        && SystemTrayEnumerationService.ResolveVisibility(barItem, trayPrefs) == TrayIconVisibility.Hide,
+        "Tray visibility resolves defaults and per-icon Settings overrides");
+    Check(ovItem.DisplayTooltip.Contains("Runs as administrator") && ovItem.DisplayOpacity < 1.0,
+        "Elevated tray icon renders dimmed with administrator tooltip");
+    Check(SettingsWindow.SearchSettings("flyout").Any(m => m.PageKey == "Tray"),
+        "Settings sidebar search resolves new Tray page");
 }
 finally { dir.Delete(true); }

@@ -36,9 +36,29 @@ internal static class DockPageBuilder
         title.SetResourceReference(FrameworkElement.StyleProperty, "GlassTitleTextStyle");
         stack.Children.Add(title);
 
+        // Auto-fit icon size toggle (default ON; dragging Icon size manually turns it off)
+        CheckBox? autoFitToggle = null;
+        autoFitToggle = new CheckBox { Content = "Auto-fit icon size", IsChecked = beh.AutoFitIconSize, Margin = new Thickness(0, 0, 0, 6) };
+        autoFitToggle.SetResourceReference(FrameworkElement.StyleProperty, "GlassToggleSwitchStyle");
+        autoFitToggle.Click += (_, _) =>
+        {
+            beh.AutoFitIconSize = autoFitToggle.IsChecked == true;
+            host.NotifyDockLive("Dock", saveNow: true);
+        };
+        stack.Children.Add(autoFitToggle);
+
         // Live Sliders (Icon size, Magnification, Spacing)
-        AddSlider(stack, "Icon size", 32, 72, 2, app.IconSize, v => $"{Math.Round(v)} px",
-            v => { app.IconSize = Math.Round(v); NotifyThrottled(); },
+        AddSlider(stack, "Icon size", 28, 72, 2, app.IconSize, v => $"{Math.Round(v)} px",
+            v =>
+            {
+                app.IconSize = Math.Round(v);
+                if (beh.AutoFitIconSize)
+                {
+                    beh.AutoFitIconSize = false;
+                    autoFitToggle.IsChecked = false;
+                }
+                NotifyThrottled();
+            },
             () => host.NotifyDockLive("Dock", saveNow: true));
 
         AddSlider(stack, "Magnification", 1.0, 2.0, 0.05, app.MagnificationScale,
@@ -69,7 +89,61 @@ internal static class DockPageBuilder
         {
             beh.ReserveScreenSpace = v;
             host.NotifyDockLive("Dock", saveNow: true);
+            host.RefreshCurrentTab();
         });
+
+        if (beh.ReserveScreenSpace)
+        {
+            var resLabel = new TextBlock { Text = "Reserved space", FontSize = 13, Margin = new Thickness(0, 4, 0, 6) };
+            resLabel.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+            stack.Children.Add(resLabel);
+
+            var resSeg = new Border
+            {
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(3),
+                Margin = new Thickness(0, 0, 0, 8)
+            };
+            resSeg.SetResourceReference(Border.BackgroundProperty, "GlassSubtleFillBrush");
+            var resGrid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3 };
+            foreach (var (rMode, rText) in new[]
+            {
+                (ReservedSpaceMode.MatchWindowsTaskbar, "Match taskbar"),
+                (ReservedSpaceMode.FitDock, "Fit dock"),
+                (ReservedSpaceMode.Custom, "Custom")
+            })
+            {
+                var captured = rMode;
+                bool isSel = beh.ReservedSpaceMode == captured;
+                var btn = new Button
+                {
+                    Content = rText,
+                    Padding = new Thickness(8, 6, 8, 6),
+                    FontSize = 12,
+                    FontWeight = isSel ? FontWeights.SemiBold : FontWeights.Normal,
+                    BorderThickness = new Thickness(0),
+                    Cursor = Cursors.Hand
+                };
+                btn.SetResourceReference(FrameworkElement.StyleProperty, isSel ? "GlassPillButtonStyle" : "GlassSecondaryButtonStyle");
+                if (!isSel) btn.Background = Brushes.Transparent;
+                btn.Click += (_, _) =>
+                {
+                    beh.ReservedSpaceMode = captured;
+                    host.NotifyDockLive("Dock", saveNow: true);
+                    host.RefreshCurrentTab();
+                };
+                resGrid.Children.Add(btn);
+            }
+            resSeg.Child = resGrid;
+            stack.Children.Add(resSeg);
+
+            if (beh.ReservedSpaceMode == ReservedSpaceMode.Custom)
+            {
+                AddSlider(stack, "Custom reserved space", 32, 120, 2, beh.CustomReservedSpaceDips, v => $"{Math.Round(v)} DIPs",
+                    v => { beh.CustomReservedSpaceDips = Math.Round(v); NotifyThrottled(); },
+                    () => host.NotifyDockLive("Dock", saveNow: true));
+            }
+        }
 
         AddToggle(stack, "Auto-hide dock", beh.AutoHide, v =>
         {

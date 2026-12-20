@@ -127,6 +127,12 @@ public partial class App : Application
             _settingsService = new SettingsService();
             _config = await _settingsService.LoadAsync();
 
+            // Measure native Windows taskbar thickness per monitor BEFORE hiding it
+            if (TaskbarHelper.CaptureAndPersistTaskbarMetrics(_config))
+            {
+                _settingsService.ScheduleDebouncedSave();
+            }
+
             if (_settingsService.IsFirstRun)
             {
                 if (e.Args.Contains("--no-replace-taskbar"))

@@ -32,6 +32,7 @@ public sealed class DockItemModel : INotifyPropertyChanged
     private bool _isFocused;
     private bool _isPopupOpen;
     private bool _isPressed;
+    private bool _isLaunching;
     private bool _isTargetMissing;
     private int _badgeCount;
     private int _windowCount;
@@ -172,7 +173,21 @@ public sealed class DockItemModel : INotifyPropertyChanged
         }
     }
 
-    public bool IsSelected => _isFocused || _isPopupOpen || _isPressed;
+    public bool IsLaunching
+    {
+        get => _isLaunching;
+        set
+        {
+            if (_isLaunching != value)
+            {
+                _isLaunching = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsSelected));
+            }
+        }
+    }
+
+    public bool IsSelected => _isFocused || _isPopupOpen || _isPressed || _isLaunching;
 
     public bool IsPinned
     {

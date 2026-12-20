@@ -110,7 +110,7 @@
     <SolidColorBrush x:Key="TooltipBorderBrush" Color="#45FFFFFF" />
     <SolidColorBrush x:Key="TooltipForegroundBrush" Color="#F2FFFFFF" />
 
-    <!-- Shared SelectionPlate (Step 2): neutral white 14% fill, 1px white 28% border, 120ms fade; visible ONLY when selected -->
+    <!-- Shared SelectionPlate (Step 2): neutral white 14% fill, 1px white 28% border, 120ms fade (instant if animations off); visible ONLY when selected -->
     <Style x:Key="SelectionPlateStyle" TargetType="{x:Type Border}">
         <Setter Property="CornerRadius" Value="12" />
         <Setter Property="Background" Value="#24FFFFFF" />
@@ -120,22 +120,33 @@
         <Setter Property="IsHitTestVisible" Value="False" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
         <Style.Triggers>
-            <Trigger Property="Tag" Value="True">
-                <Trigger.EnterActions>
+            <MultiDataTrigger>
+                <MultiDataTrigger.Conditions>
+                    <Condition Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True" />
+                    <Condition Binding="{Binding Source={x:Static SystemParameters.ClientAreaAnimation}}" Value="True" />
+                </MultiDataTrigger.Conditions>
+                <MultiDataTrigger.EnterActions>
                     <BeginStoryboard>
                         <Storyboard>
                             <DoubleAnimation Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.12" />
                         </Storyboard>
                     </BeginStoryboard>
-                </Trigger.EnterActions>
-                <Trigger.ExitActions>
+                </MultiDataTrigger.EnterActions>
+                <MultiDataTrigger.ExitActions>
                     <BeginStoryboard>
                         <Storyboard>
                             <DoubleAnimation Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.12" />
                         </Storyboard>
                     </BeginStoryboard>
-                </Trigger.ExitActions>
-            </Trigger>
+                </MultiDataTrigger.ExitActions>
+            </MultiDataTrigger>
+            <MultiDataTrigger>
+                <MultiDataTrigger.Conditions>
+                    <Condition Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="True" />
+                    <Condition Binding="{Binding Source={x:Static SystemParameters.ClientAreaAnimation}}" Value="False" />
+                </MultiDataTrigger.Conditions>
+                <Setter Property="Opacity" Value="1" />
+            </MultiDataTrigger>
         </Style.Triggers>
     </Style>
 
