@@ -1,0 +1,19 @@
+<Window x:Class="GlassDock.Views.DockBackdropWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ShowInTaskbar="False"
+        Topmost="True"
+        ResizeMode="NoResize"
+        Focusable="False"
+        ShowActivated="False"
+        IsHitTestVisible="False"
+        Left="-10000"
+        Top="-10000"
+        Width="1"
+        Height="1">
+    <!-- Intentionally empty: renders pure Win32 ACCENT_ENABLE_ACRYLICBLURBEHIND clipped to the dock's 22px rounded pill -->
+    <Grid Background="Transparent" />
+</Window>

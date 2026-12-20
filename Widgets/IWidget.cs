@@ -1,0 +1,38 @@
+using System.Windows;
+using System.Windows.Media;
+
+namespace GlassDock.Widgets;
+
+/// <summary>
+/// Shared contract for all modular GlassDock widgets.
+/// Each widget is lazy-loaded only when enabled or first opened, and isolated via try/catch.
+/// </summary>
+public interface IWidget : IDisposable
+{
+    string Id { get; }
+    string Title { get; }
+    ImageSource? Icon { get; }
+    string GlanceText { get; }
+    UIElement CreatePopup();
+
+    /// <summary>
+    /// Optional custom dock tile visual (e.g. live clock face, media equalizer, pomodoro progress ring).
+    /// Return null to use the standard Icon + GlanceText rendering.
+    /// </summary>
+    UIElement? CreateDockVisual() => null;
+
+    /// <summary>
+    /// Raised when GlanceText, Icon, or dock tile state updates.
+    /// </summary>
+    event EventHandler? Updated;
+
+    /// <summary>
+    /// Called when the widget's popup opens (resume popup-only polling here).
+    /// </summary>
+    void OnPopupOpened() { }
+
+    /// <summary>
+    /// Called when the widget's popup closes (pause popup-only polling here).
+    /// </summary>
+    void OnPopupClosed() { }
+}

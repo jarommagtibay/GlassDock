@@ -1,0 +1,559 @@
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Windows.Threading;
+using GlassDock.Core;
+using GlassDock.Models;
+
+namespace GlassDock.Services;
+
+public sealed record RunningAppGroup(
+    string GroupKey,
+    string DisplayName,
+    string ExecutablePath,
+    string ProcessName,
+    int PrimaryProcessId,
+    List<IntPtr> WindowHandles,
+    IntPtr ActiveWindowHandle);
+
+/// <summary>
+/// Event-driven Win32 window enumerator and app lifecycle controller.
+/// Uses SetWinEventHook (zero continuous polling) with a 180ms single-shot debounce
+/// to track top-level non-cloaked app windows grouped by process.
+/// </summary>
+public sealed class RunningAppsService : IDisposable
+{
+    private static readonly HashSet<string> IgnoredWindowClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Progman",
+        "WorkerW",
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "Windows.UI.Core.CoreWindow",
+        "Shell_InputSwitchTopLevelWindow",
+        "MultitaskingViewFrame",
+        "ForegroundStaging",
+        "DummyDWMListenerWindow",
+        "EdgeUiInputTopWndClass",
+        "NativeHWNDHost",
+        "IME",
+        "MSCTFIME UI"
+    };
+
+    private static readonly HashSet<string> IgnoredProcessNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "TextInputHost",
+        "SearchHost",
+        "StartMenuExperienceHost",
+        "ShellExperienceHost",
+        "LockApp",
+        "NVIDIA Overlay",
+        "GameBar"
+    };
+
+    private readonly uint _ownProcessId = (uint)Environment.ProcessId;
+    private readonly Dispatcher _dispatcher;
+    private readonly DispatcherTimer _debounceTimer;
+    private readonly List<IntPtr> _hooks = [];
+    // Keep delegate alive for the lifetime of hooks to prevent GC collection crashes!
+    private readonly NativeMethods.WinEventDelegate _winEventCallback;
+    private bool _disposed;
+
+    public IReadOnlyList<RunningAppGroup> CurrentApps { get; private set; } = [];
+
+    public event EventHandler<IReadOnlyList<RunningAppGroup>>? RunningAppsChanged;
+
+    public RunningAppsService(Dispatcher dispatcher)
+    {
+        _dispatcher = dispatcher;
+        _winEventCallback = OnWinEvent;
+
+        _debounceTimer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(180)
+        };
+        _debounceTimer.Tick += OnDebounceTick;
+    }
+
+    public void Start()
+    {
+        if (_disposed || _hooks.Count > 0) return;
+
+        InstallHook(NativeMethods.EVENT_SYSTEM_FOREGROUND, NativeMethods.EVENT_SYSTEM_FOREGROUND);
+        InstallHook(NativeMethods.EVENT_SYSTEM_MINIMIZESTART, NativeMethods.EVENT_SYSTEM_MINIMIZEEND);
+        InstallHook(NativeMethods.EVENT_OBJECT_CREATE, NativeMethods.EVENT_OBJECT_HIDE);
+        InstallHook(NativeMethods.EVENT_OBJECT_CLOAKED, NativeMethods.EVENT_OBJECT_UNCLOAKED);
+
+        RefreshNow();
+    }
+
+    private void InstallHook(uint eventMin, uint eventMax)
+    {
+        try
+        {
+            IntPtr hook = NativeMethods.SetWinEventHook(
+                eventMin,
+                eventMax,
+                IntPtr.Zero,
+                _winEventCallback,
+                0,
+                0,
+                NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
+
+            if (hook != IntPtr.Zero)
+            {
+                _hooks.Add(hook);
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"Failed to install WinEventHook ({eventMin:X}-{eventMax:X}).", ex);
+        }
+    }
+
+    private void OnWinEvent(
+        IntPtr hWinEventHook,
+        uint eventType,
+        IntPtr hwnd,
+        int idObject,
+        int idChild,
+        uint dwEventThread,
+        uint dwmsEventTime)
+    {
+        if (_disposed || hwnd == IntPtr.Zero || idObject != NativeMethods.OBJID_WINDOW)
+        {
+            return;
+        }
+
+        // Restart lightweight single-shot debounce timer on UI dispatcher
+        if (_dispatcher.CheckAccess())
+        {
+            ScheduleDebouncedRefresh();
+        }
+        else
+        {
+            _dispatcher.BeginInvoke(ScheduleDebouncedRefresh);
+        }
+    }
+
+    private void ScheduleDebouncedRefresh()
+    {
+        if (_disposed) return;
+        _debounceTimer.Stop();
+        _debounceTimer.Start();
+    }
+
+    private void OnDebounceTick(object? sender, EventArgs e)
+    {
+        _debounceTimer.Stop();
+        RefreshNow();
+    }
+
+    public void RefreshNow()
+    {
+        if (_disposed) return;
+
+        try
+        {
+            var groups = EnumerateRunningApps();
+            CurrentApps = groups;
+            RunningAppsChanged?.Invoke(this, groups);
+        }
+        catch (Exception ex)
+        {
+            Logger.Error("Failed to enumerate running apps.", ex);
+        }
+    }
+
+    private List<RunningAppGroup> EnumerateRunningApps()
+    {
+        IntPtr foregroundHwnd = NativeMethods.GetForegroundWindow();
+        var grouped = new Dictionary<string, (string DisplayName, string ExePath, string ProcName, int Pid, List<IntPtr> Handles, IntPtr ActiveHwnd)>(
+            StringComparer.OrdinalIgnoreCase);
+
+        NativeMethods.EnumWindows((hwnd, _) =>
+        {
+            try
+            {
+                if (!IsAppWindow(hwnd)) return true;
+
+                NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
+                if (pid == 0 || pid == _ownProcessId) return true;
+
+                string exePath = QueryProcessPath(pid);
+                string procName = !string.IsNullOrEmpty(exePath)
+                    ? Path.GetFileNameWithoutExtension(exePath)
+                    : GetProcessNameFallback((int)pid);
+
+                // Unwrap UWP ApplicationFrameHost to its real hosted CoreWindow process
+                if (procName.Equals("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase))
+                {
+                    uint childPid = FindHostedUwpProcessId(hwnd, pid);
+                    if (childPid != 0)
+                    {
+                        string childExe = QueryProcessPath(childPid);
+                        if (!string.IsNullOrEmpty(childExe))
+                        {
+                            pid = childPid;
+                            exePath = childExe;
+                            procName = Path.GetFileNameWithoutExtension(exePath);
+                        }
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(procName) || IgnoredProcessNames.Contains(procName))
+                {
+                    return true;
+                }
+
+                string title = GetWindowTitle(hwnd);
+                string groupKey = !string.IsNullOrWhiteSpace(exePath)
+                    ? exePath.ToLowerInvariant()
+                    : procName.ToLowerInvariant();
+
+                if (!grouped.TryGetValue(groupKey, out var entry))
+                {
+                    string displayName = DeriveFriendlyAppName(exePath, procName, title);
+                    entry = (displayName, exePath, procName, (int)pid, new List<IntPtr>(), hwnd);
+                    grouped[groupKey] = entry;
+                }
+
+                entry.Handles.Add(hwnd);
+                if (hwnd == foregroundHwnd)
+                {
+                    grouped[groupKey] = entry with { ActiveHwnd = hwnd };
+                }
+            }
+            catch
+            {
+                // Ignore transient windows disappearing mid-enumeration.
+            }
+
+            return true;
+        }, IntPtr.Zero);
+
+        return grouped
+            .Select(kvp => new RunningAppGroup(
+                kvp.Key,
+                kvp.Value.DisplayName,
+                kvp.Value.ExePath,
+                kvp.Value.ProcName,
+                kvp.Value.Pid,
+                kvp.Value.Handles,
+                kvp.Value.ActiveHwnd))
+            .ToList();
+    }
+
+    private static bool IsAppWindow(IntPtr hwnd)
+    {
+        if (!NativeMethods.IsWindowVisible(hwnd)) return false;
+
+        int titleLen = NativeMethods.GetWindowTextLength(hwnd);
+        if (titleLen <= 0) return false;
+
+        long exStyle = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
+        if ((exStyle & NativeMethods.WS_EX_TOOLWINDOW) != 0) return false;
+
+        bool isAppWindow = (exStyle & NativeMethods.WS_EX_APPWINDOW) != 0;
+        if (!isAppWindow && NativeMethods.GetWindow(hwnd, NativeMethods.GW_OWNER) != IntPtr.Zero)
+        {
+            return false;
+        }
+
+        // Filter cloaked windows (hidden UWP apps & other virtual desktops)
+        if (NativeMethods.DwmGetWindowAttribute(hwnd, NativeMethods.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0
+            && cloaked != 0)
+        {
+            return false;
+        }
+
+        string className = GetWindowClassName(hwnd);
+        if (IgnoredWindowClasses.Contains(className)) return false;
+
+        if (NativeMethods.GetWindowRect(hwnd, out var rect))
+        {
+            if (rect.Width <= 0 || rect.Height <= 0) return false;
+        }
+
+        return true;
+    }
+
+    private static uint FindHostedUwpProcessId(IntPtr frameHwnd, uint framePid)
+    {
+        uint foundPid = 0;
+        NativeMethods.EnumChildWindows(frameHwnd, (child, _) =>
+        {
+            NativeMethods.GetWindowThreadProcessId(child, out uint cpid);
+            if (cpid != 0 && cpid != framePid)
+            {
+                foundPid = cpid;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+
+        return foundPid;
+    }
+
+    private static string QueryProcessPath(uint pid)
+    {
+        IntPtr hProc = NativeMethods.OpenProcess(NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (hProc == IntPtr.Zero) return string.Empty;
+
+        try
+        {
+            var sb = new StringBuilder(1024);
+            uint capacity = (uint)sb.Capacity;
+            if (NativeMethods.QueryFullProcessImageName(hProc, 0, sb, ref capacity))
+            {
+                return sb.ToString();
+            }
+        }
+        catch
+        {
+            // Protected/system process
+        }
+        finally
+        {
+            NativeMethods.CloseHandle(hProc);
+        }
+
+        return string.Empty;
+    }
+
+    private static string GetProcessNameFallback(int pid)
+    {
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            return p.ProcessName;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    private static string GetWindowTitle(IntPtr hwnd)
+    {
+        int len = NativeMethods.GetWindowTextLength(hwnd);
+        if (len <= 0) return string.Empty;
+        var sb = new StringBuilder(len + 1);
+        _ = NativeMethods.GetWindowText(hwnd, sb, sb.Capacity);
+        return sb.ToString();
+    }
+
+    private static string GetWindowClassName(IntPtr hwnd)
+    {
+        var sb = new StringBuilder(128);
+        _ = NativeMethods.GetClassName(hwnd, sb, sb.Capacity);
+        return sb.ToString();
+    }
+
+    private static string DeriveFriendlyAppName(string exePath, string procName, string windowTitle)
+    {
+        if (!string.IsNullOrWhiteSpace(exePath) && File.Exists(exePath))
+        {
+            try
+            {
+                var ver = FileVersionInfo.GetVersionInfo(exePath);
+                if (!string.IsNullOrWhiteSpace(ver.FileDescription))
+                {
+                    return ver.FileDescription.Trim();
+                }
+                if (!string.IsNullOrWhiteSpace(ver.ProductName))
+                {
+                    return ver.ProductName.Trim();
+                }
+            }
+            catch
+            {
+                // Fall back to process name / title
+            }
+        }
+
+        return !string.IsNullOrWhiteSpace(procName) ? procName : windowTitle;
+    }
+
+    /// <summary>
+    /// Standard macOS/Windows dock click behavior:
+    /// - Not running -> launch
+    /// - Running & focused -> minimize
+    /// - Running & unfocused/minimized -> restore & focus
+    /// Returns true if a launch was initiated (so caller plays bounce animation).
+    /// </summary>
+    public bool HandleDockItemClick(DockItemModel item)
+    {
+        if (!item.IsRunning || item.WindowHandles.Count == 0)
+        {
+            LaunchItem(item);
+            return true;
+        }
+
+        IntPtr targetHwnd = item.ActiveWindowHandle != IntPtr.Zero && NativeMethods.IsWindow(item.ActiveWindowHandle)
+            ? item.ActiveWindowHandle
+            : item.WindowHandles.FirstOrDefault(NativeMethods.IsWindow);
+
+        if (targetHwnd == IntPtr.Zero)
+        {
+            LaunchItem(item);
+            return true;
+        }
+
+        IntPtr foreground = NativeMethods.GetForegroundWindow();
+        bool isFocused = item.WindowHandles.Contains(foreground) && !NativeMethods.IsIconic(targetHwnd);
+
+        if (isFocused)
+        {
+            NativeMethods.ShowWindow(targetHwnd, NativeMethods.SW_MINIMIZE);
+            return false;
+        }
+
+        FocusWindow(targetHwnd);
+        return false;
+    }
+
+    public static void LaunchItem(DockItemModel item)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(item.TargetPath)) return;
+
+            string expanded = Environment.ExpandEnvironmentVariables(item.TargetPath.Trim());
+
+            if (item.IsUwp || expanded.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    Arguments = expanded,
+                    UseShellExecute = true
+                });
+                return;
+            }
+
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = expanded,
+                Arguments = item.Arguments ?? string.Empty,
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"Failed to launch '{item.Name}' ({item.TargetPath}).", ex);
+        }
+    }
+
+    public static void FocusWindow(IntPtr hwnd)
+    {
+        try
+        {
+            if (!NativeMethods.IsWindow(hwnd)) return;
+
+            if (NativeMethods.IsIconic(hwnd))
+            {
+                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
+            }
+            else
+            {
+                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOW);
+            }
+
+            IntPtr fg = NativeMethods.GetForegroundWindow();
+            uint fgThread = fg != IntPtr.Zero ? NativeMethods.GetWindowThreadProcessId(fg, out _) : 0;
+            uint targetThread = NativeMethods.GetWindowThreadProcessId(hwnd, out _);
+            uint currentThread = NativeMethods.GetCurrentThreadId();
+
+            bool attachedFg = fgThread != 0 && fgThread != currentThread
+                              && NativeMethods.AttachThreadInput(currentThread, fgThread, true);
+            bool attachedTarget = targetThread != 0 && targetThread != currentThread
+                                  && NativeMethods.AttachThreadInput(currentThread, targetThread, true);
+
+            try
+            {
+                NativeMethods.BringWindowToTop(hwnd);
+                NativeMethods.SetForegroundWindow(hwnd);
+            }
+            finally
+            {
+                if (attachedTarget) NativeMethods.AttachThreadInput(currentThread, targetThread, false);
+                if (attachedFg) NativeMethods.AttachThreadInput(currentThread, fgThread, false);
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Error("Failed to focus target window.", ex);
+        }
+    }
+
+    public static void CloseActiveWindow(DockItemModel item)
+    {
+        try
+        {
+            IntPtr hwnd = item.ActiveWindowHandle != IntPtr.Zero && NativeMethods.IsWindow(item.ActiveWindowHandle)
+                ? item.ActiveWindowHandle
+                : item.WindowHandles.FirstOrDefault(NativeMethods.IsWindow);
+
+            if (hwnd != IntPtr.Zero)
+            {
+                NativeMethods.PostMessage(hwnd, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"Failed to close window for '{item.Name}'.", ex);
+        }
+    }
+
+    public static void QuitApplication(DockItemModel item)
+    {
+        try
+        {
+            // First gracefully close all app windows via WM_CLOSE
+            foreach (var hwnd in item.WindowHandles)
+            {
+                if (NativeMethods.IsWindow(hwnd))
+                {
+                    NativeMethods.PostMessage(hwnd, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                }
+            }
+
+            // If process has no responding window, request MainWindow close
+            if (item.ProcessId > 0)
+            {
+                using var proc = Process.GetProcessById(item.ProcessId);
+                if (!proc.HasExited)
+                {
+                    proc.CloseMainWindow();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Error($"Failed to quit '{item.Name}'.", ex);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+
+        _debounceTimer.Stop();
+        _debounceTimer.Tick -= OnDebounceTick;
+
+        foreach (var hook in _hooks)
+        {
+            try
+            {
+                NativeMethods.UnhookWinEvent(hook);
+            }
+            catch
+            {
+                // Ignore unhook errors during shutdown.
+            }
+        }
+        _hooks.Clear();
+    }
+}

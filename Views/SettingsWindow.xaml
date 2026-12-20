@@ -1,0 +1,259 @@
+<Window x:Class="GlassDock.Views.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="GlassDock Settings"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen"
+        Width="700"
+        Height="520"
+        SnapsToDevicePixels="True"
+        UseLayoutRounding="True"
+        FontFamily="{StaticResource GlassFontFamily}">
+
+    <Window.Resources>
+        <Style x:Key="NavTabButtonStyle" TargetType="{x:Type RadioButton}">
+            <Setter Property="Foreground" Value="{DynamicResource TooltipForegroundBrush}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Margin" Value="0,2" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type RadioButton}">
+                        <Border x:Name="TabBg"
+                                Background="Transparent"
+                                CornerRadius="10"
+                                Padding="12,9">
+                            <ContentPresenter VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="TabBg" Property="Background" Value="#383B82F6" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="TabBg" Property="Background" Value="#24808080" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="GlassActionButtonStyle" TargetType="{x:Type Button}">
+            <Setter Property="Foreground" Value="{DynamicResource TooltipForegroundBrush}" />
+            <Setter Property="Background" Value="#26808080" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="12,6" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type Button}">
+                        <Border x:Name="BtnBorder"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="8"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="BtnBorder" Property="Background" Value="#40808080" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="GlassCheckBoxStyle" TargetType="{x:Type CheckBox}">
+            <Setter Property="Foreground" Value="{DynamicResource TooltipForegroundBrush}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Margin" Value="0,6" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="16">
+        <Border CornerRadius="20"
+                BorderThickness="1"
+                BorderBrush="{DynamicResource DockBorderBrush}"
+                Background="{DynamicResource TooltipBackgroundBrush}">
+            <Border.Effect>
+                <DropShadowEffect Color="Black"
+                                  BlurRadius="28"
+                                  ShadowDepth="8"
+                                  Direction="270"
+                                  Opacity="0.40"
+                                  RenderingBias="Performance" />
+            </Border.Effect>
+
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="178" />
+                    <ColumnDefinition Width="1" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <!-- Left Sidebar -->
+                <Grid Grid.Column="0" Margin="14,16,12,16">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Grid.Row="0" Margin="8,2,0,18" MouseLeftButtonDown="OnTitleBarMouseDown">
+                        <TextBlock Text="GlassDock"
+                                   FontSize="17"
+                                   FontWeight="Bold"
+                                   Foreground="{DynamicResource TooltipForegroundBrush}" />
+                        <TextBlock Text="Settings"
+                                   FontSize="11.5"
+                                   Opacity="0.58"
+                                   Foreground="{DynamicResource TooltipForegroundBrush}" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Row="1">
+                        <RadioButton x:Name="TabGeneral" Content="⚙  General" IsChecked="True" Style="{StaticResource NavTabButtonStyle}" Checked="OnSectionChanged" />
+                        <RadioButton x:Name="TabAppearance" Content="🎨  Appearance" Style="{StaticResource NavTabButtonStyle}" Checked="OnSectionChanged" />
+                        <RadioButton x:Name="TabWidgets" Content="🧩  Widgets" Style="{StaticResource NavTabButtonStyle}" Checked="OnSectionChanged" />
+                        <RadioButton x:Name="TabApps" Content="📌  Apps" Style="{StaticResource NavTabButtonStyle}" Checked="OnSectionChanged" />
+                    </StackPanel>
+
+                    <TextBlock Grid.Row="2"
+                               Text="Alt+Space · Quick Launcher"
+                               FontSize="10.5"
+                               Opacity="0.48"
+                               Margin="8,0,0,0"
+                               Foreground="{DynamicResource TooltipForegroundBrush}" />
+                </Grid>
+
+                <!-- Vertical Divider -->
+                <Border Grid.Column="1" Background="{DynamicResource SeparatorBrush}" Margin="0,14" />
+
+                <!-- Right Content Pane -->
+                <Grid Grid.Column="2" Margin="20,14,20,16">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="34" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Draggable header + Close button -->
+                    <Grid Grid.Row="0" Background="Transparent" MouseLeftButtonDown="OnTitleBarMouseDown">
+                        <TextBlock x:Name="SectionTitleText"
+                                   Text="General"
+                                   FontSize="16"
+                                   FontWeight="SemiBold"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource TooltipForegroundBrush}" />
+
+                        <Button Content="✕"
+                                Width="28"
+                                Height="28"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Center"
+                                Padding="0"
+                                Style="{StaticResource GlassActionButtonStyle}"
+                                Click="OnCloseClick" />
+                    </Grid>
+
+                    <!-- Section 1: General -->
+                    <ScrollViewer x:Name="GeneralSection" Grid.Row="1" Margin="0,12,0,0" VerticalScrollBarVisibility="Auto">
+                        <StackPanel>
+                            <TextBlock Text="Dock Position" FontSize="12.5" FontWeight="SemiBold" Opacity="0.82" Margin="0,0,0,6" Foreground="{DynamicResource TooltipForegroundBrush}" />
+                            <ComboBox x:Name="PositionCombo" Width="180" HorizontalAlignment="Left" Margin="0,0,0,12" SelectionChanged="OnGeneralChanged">
+                                <ComboBoxItem Content="Bottom" Tag="Bottom" />
+                                <ComboBoxItem Content="Left" Tag="Left" />
+                                <ComboBoxItem Content="Right" Tag="Right" />
+                            </ComboBox>
+
+                            <CheckBox x:Name="AutoHideCheck" Content="Auto-hide dock when windows overlap" Style="{StaticResource GlassCheckBoxStyle}" Click="OnGeneralChanged" />
+                            <CheckBox x:Name="AppBarCheck" Content="Reserve screen space (AppBar)" Style="{StaticResource GlassCheckBoxStyle}" Click="OnGeneralChanged" />
+                            <CheckBox x:Name="HideTaskbarCheck" Content="Hide native Windows taskbar (auto-restored on exit/crash)" Style="{StaticResource GlassCheckBoxStyle}" Click="OnGeneralChanged" />
+                            <CheckBox x:Name="AllMonitorsCheck" Content="Show dock on all monitors" Style="{StaticResource GlassCheckBoxStyle}" Click="OnGeneralChanged" />
+                            <CheckBox x:Name="StartupCheck" Content="Launch GlassDock when Windows starts" Style="{StaticResource GlassCheckBoxStyle}" Click="OnStartupChanged" />
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- Section 2: Appearance -->
+                    <ScrollViewer x:Name="AppearanceSection" Grid.Row="1" Margin="0,12,0,0" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                        <StackPanel>
+                            <TextBlock Text="Theme" FontSize="12.5" FontWeight="SemiBold" Opacity="0.82" Margin="0,0,0,6" Foreground="{DynamicResource TooltipForegroundBrush}" />
+                            <ComboBox x:Name="ThemeCombo" Width="180" HorizontalAlignment="Left" Margin="0,0,0,12" SelectionChanged="OnAppearanceChanged">
+                                <ComboBoxItem Content="Follow Windows (System)" Tag="System" />
+                                <ComboBoxItem Content="Light Glass" Tag="Light" />
+                                <ComboBoxItem Content="Dark Glass" Tag="Dark" />
+                            </ComboBox>
+
+                            <CheckBox x:Name="ReducedTransparencyCheck" Content="Reduced transparency (solid tinted glass background)" Style="{StaticResource GlassCheckBoxStyle}" Click="OnAppearanceChanged" />
+
+                            <Grid Margin="0,12,0,4">
+                                <TextBlock Text="Icon Size" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TooltipForegroundBrush}" />
+                                <TextBlock x:Name="IconSizeValueText" HorizontalAlignment="Right" FontSize="12" Opacity="0.72" Foreground="{DynamicResource TooltipForegroundBrush}" />
+                            </Grid>
+                            <Slider x:Name="IconSizeSlider" Minimum="32" Maximum="64" TickFrequency="2" IsSnapToTickEnabled="True" ValueChanged="OnAppearanceSliderChanged" />
+
+                            <Grid Margin="0,12,0,4">
+                                <TextBlock Text="Hover Magnification" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TooltipForegroundBrush}" />
+                                <TextBlock x:Name="MagValueText" HorizontalAlignment="Right" FontSize="12" Opacity="0.72" Foreground="{DynamicResource TooltipForegroundBrush}" />
+                            </Grid>
+                            <Slider x:Name="MagSlider" Minimum="1.0" Maximum="1.8" TickFrequency="0.05" IsSnapToTickEnabled="True" ValueChanged="OnAppearanceSliderChanged" />
+
+                            <Grid Margin="0,12,0,4">
+                                <TextBlock Text="Corner Radius" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TooltipForegroundBrush}" />
+                                <TextBlock x:Name="CornerValueText" HorizontalAlignment="Right" FontSize="12" Opacity="0.72" Foreground="{DynamicResource TooltipForegroundBrush}" />
+                            </Grid>
+                            <Slider x:Name="CornerSlider" Minimum="10" Maximum="30" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="OnAppearanceSliderChanged" />
+
+                            <Grid Margin="0,12,0,4">
+                                <TextBlock Text="Screen Edge Margin" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TooltipForegroundBrush}" />
+                                <TextBlock x:Name="MarginValueText" HorizontalAlignment="Right" FontSize="12" Opacity="0.72" Foreground="{DynamicResource TooltipForegroundBrush}" />
+                            </Grid>
+                            <Slider x:Name="MarginSlider" Minimum="4" Maximum="32" TickFrequency="2" IsSnapToTickEnabled="True" ValueChanged="OnAppearanceSliderChanged" />
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- Section 3: Widgets -->
+                    <ScrollViewer x:Name="WidgetsSection" Grid.Row="1" Margin="0,12,0,0" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                        <StackPanel>
+                            <TextBlock Text="Enable and reorder dock widgets (lazy-loaded):" FontSize="12" Opacity="0.72" Margin="0,0,0,8" Foreground="{DynamicResource TooltipForegroundBrush}" />
+                            <StackPanel x:Name="WidgetsListPanel" />
+
+                            <Border Height="1" Background="{DynamicResource SeparatorBrush}" Margin="0,12" />
+
+                            <TextBlock Text="Widget Preferences" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,8" Foreground="{DynamicResource TooltipForegroundBrush}" />
+
+                            <CheckBox x:Name="Clock24HrCheck" Content="Use 24-hour clock format" Style="{StaticResource GlassCheckBoxStyle}" Click="OnWidgetPrefsChanged" />
+                            <CheckBox x:Name="FahrenheitCheck" Content="Show weather temperature in Fahrenheit (°F)" Style="{StaticResource GlassCheckBoxStyle}" Click="OnWidgetPrefsChanged" />
+
+                            <TextBlock Text="Weather City (leave blank for automatic IP location)" FontSize="12" Opacity="0.78" Margin="0,8,0,4" Foreground="{DynamicResource TooltipForegroundBrush}" />
+                            <TextBox x:Name="WeatherLocationBox" Padding="8,6" Background="#20808080" BorderThickness="0" Foreground="{DynamicResource TooltipForegroundBrush}" CaretBrush="{DynamicResource TooltipForegroundBrush}" LostFocus="OnWidgetPrefsChanged" />
+
+                            <TextBlock Text="Optional Spotify Web API Client ID (OAuth PKCE for Like / Playlists)" FontSize="12" Opacity="0.78" Margin="0,10,0,4" Foreground="{DynamicResource TooltipForegroundBrush}" />
+                            <TextBox x:Name="SpotifyClientIdBox" Padding="8,6" Background="#20808080" BorderThickness="0" Foreground="{DynamicResource TooltipForegroundBrush}" CaretBrush="{DynamicResource TooltipForegroundBrush}" LostFocus="OnWidgetPrefsChanged" />
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- Section 4: Apps -->
+                    <Grid x:Name="AppsSection" Grid.Row="1" Margin="0,12,0,0" Visibility="Collapsed">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,10">
+                            <Button Content="+ Add App (.exe / .lnk)" Style="{StaticResource GlassActionButtonStyle}" Click="OnAddPinnedAppClick" />
+                        </StackPanel>
+
+                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="PinnedAppsListPanel" />
+                        </ScrollViewer>
+                    </Grid>
+                </Grid>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>
