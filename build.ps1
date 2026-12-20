@@ -10,13 +10,13 @@ try {
     if ($LASTEXITCODE) { throw 'Build failed' }
     dotnet run --project tests/Regression.csproj -c Release --no-build
     if ($LASTEXITCODE) { throw 'Regression failed' }
-    dotnet publish GlassDock.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o artifacts/0.9.2/publish
+    dotnet publish GlassDock.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o artifacts/1.0.0/publish
     if ($LASTEXITCODE) { throw 'Publish failed' }
     & $Compiler /Qp packaging/GlassDock.iss
     if ($LASTEXITCODE) { throw 'Setup compilation failed' }
-    $zip = 'artifacts/0.9.2/GlassDock-Portable-win-x64.zip'
-    Compress-Archive -Path artifacts/0.9.2/publish/GlassDock.exe -DestinationPath $zip -Force
-    Get-FileHash -Algorithm SHA256 -Path $zip,artifacts/0.9.2/GlassDock-Setup.exe,artifacts/0.9.2/publish/GlassDock.exe |
-        ForEach-Object { "$($_.Hash)  $([IO.Path]::GetRelativePath((Resolve-Path artifacts/0.9.2).Path, $_.Path))" } |
-        Set-Content artifacts/0.9.2/SHA256SUMS.txt -Encoding ascii
+    $zip = 'artifacts/1.0.0/GlassDock-Portable-win-x64.zip'
+    Compress-Archive -Path artifacts/1.0.0/publish/GlassDock.exe -DestinationPath $zip -Force
+    Get-FileHash -Algorithm SHA256 -Path $zip,artifacts/1.0.0/GlassDock-Setup.exe |
+        ForEach-Object { "$($_.Hash)  $([IO.Path]::GetRelativePath((Resolve-Path artifacts/1.0.0).Path, $_.Path))" } |
+        Set-Content artifacts/1.0.0/SHA256SUMS.txt -Encoding ascii
 } finally { Pop-Location }

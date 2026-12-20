@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$root = (Resolve-Path "$PSScriptRoot\..\artifacts\0.9.2").Path
+$root = (Resolve-Path "$PSScriptRoot\..\artifacts\1.0.0").Path
 $dir = "$env:LOCALAPPDATA\Programs\GlassDock"
 $reg = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GlassDock.jarommagtibay_is1'
 $link = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\GlassDock.lnk"
@@ -24,10 +24,14 @@ function Invoke-SetupCheck($file) {
 }
 function Get-AppWindow($app, $title) {
     $byProcess = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty, $app.Id)
-    $windows = [Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $byProcess)
-    foreach ($window in $windows) {
-        if ($window.Current.Name -eq $title) { return $window }
-    }
+    $until = [DateTime]::UtcNow.AddSeconds(15)
+    do {
+        $windows = [Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $byProcess)
+        foreach ($window in $windows) {
+            if ($window.Current.Name -eq $title) { return $window }
+        }
+        Start-Sleep -Milliseconds 250
+    } while (!$app.HasExited -and [DateTime]::UtcNow -lt $until)
     throw "Missing window $title"
 }
 function Select-Option($window, $name) {
@@ -93,6 +97,8 @@ try {
     'Installer'
     Invoke-SetupCheck $setup
     if (!(Test-Path $link) -or !(Test-Path $reg)) { throw 'Registration missing' }
+    if ((Get-ItemProperty $reg).Publisher -cne '2xOps' -or (Get-Item $exe).VersionInfo.CompanyName -cne '2xOps') { throw 'Incorrect publisher' }
+    'PASS publisher 2xOps'
     "PASS Start Menu and registration $((Get-ItemProperty $reg).DisplayVersion)"
     Test-DockLaunch $exe
     Invoke-SetupCheck $setup

@@ -289,9 +289,7 @@ public partial class DockWindow : Window
 
         if (SystemItems.Count == 0)
         {
-            string downloadsPath = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                "Downloads");
+            string downloadsPath = NativeMethods.DownloadsPath;
 
             SystemItems.Add(new DockItemModel
             {

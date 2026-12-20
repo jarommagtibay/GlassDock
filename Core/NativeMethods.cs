@@ -9,6 +9,22 @@ namespace GlassDock.Core;
 /// </summary>
 internal static class NativeMethods
 {
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    private static extern int SHGetKnownFolderPath(in Guid folder, uint flags, IntPtr token,
+        [MarshalAs(UnmanagedType.LPWStr)] out string? path);
+
+    internal static string DownloadsPath
+    {
+        get
+        {
+            var downloads = new Guid("374DE290-123F-4565-9164-39C4925E467B");
+            // KF_FLAG_DONT_VERIFY avoids waiting on a redirected network folder.
+            return SHGetKnownFolderPath(in downloads, 0x4000, IntPtr.Zero, out var path) == 0 &&
+                !string.IsNullOrWhiteSpace(path) ? path :
+                System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        }
+    }
+
     // Window Styles
     public const int GWL_STYLE = -16;
     public const int GWL_EXSTYLE = -20;

@@ -74,10 +74,14 @@
                                     Background="{TemplateBinding TintOverrideBrush}" />
 
                             <!-- Optional heavily blurred album art backdrop (Media popup @ 35% opacity) -->
-                            <Image x:Name="BackdropImageLayer"
-                                   Source="{TemplateBinding BackdropImageSource}"
-                                   Opacity="{TemplateBinding BackdropImageOpacity}"
-                                   Stretch="UniformToFill" />
+                            <Canvas ClipToBounds="True">
+                                <Image x:Name="BackdropImageLayer"
+                                       Width="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
+                                       Height="{Binding ActualHeight, RelativeSource={RelativeSource TemplatedParent}}"
+                                       Source="{TemplateBinding BackdropImageSource}"
+                                       Opacity="{TemplateBinding BackdropImageOpacity}"
+                                       Stretch="UniformToFill" />
+                            </Canvas>
 
                             <!-- Layer 3: Saturation Lift (accent 6% from bottom-left) -->
                             <Border CornerRadius="{TemplateBinding CornerRadius}"

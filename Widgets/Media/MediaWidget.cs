@@ -16,9 +16,9 @@ namespace GlassDock.Widgets.Media;
 
 /// <summary>
 /// Liquid-glass Spotify & Media Controls widget:
-/// - 72px album art (14px radius, soft shadow) + cached blurred album-art color wash at 35% behind popup
+/// - 58px album art (12px radius, soft shadow) + cached blurred album-art color wash at 35% behind popup
 /// - Thin 4px progress bar that smoothly thickens to 8px on hover
-/// - Circular Prev (36px), Play/Pause (48px accent-filled), Next (36px) with Segoe Fluent Icons
+/// - Circular Prev (36px), Play/Pause (42px accent-filled), Next (36px) with Segoe Fluent Icons
 /// - Accent-colored 3-bar dock equalizer running ONLY while playing
 /// - Optional Spotify Web API OAuth PKCE integration when Client ID is configured
 /// </summary>
@@ -67,6 +67,8 @@ public sealed class MediaWidget : IWidget
     private TextBlock? _popupArtistText;
     private TextBlock? _popupSourceText;
     private TextBlock? _popupPlayPauseGlyph;
+    private Grid? _transportRow;
+    private Grid? _timeline;
     private Border? _progressTrackBorder;
     private Border? _progressFillBorder;
     private TextBlock? _popupElapsedText;
@@ -439,6 +441,7 @@ public sealed class MediaWidget : IWidget
         if (_isPopupOpen)
         {
             UpdatePopupDetailsUi();
+            UpdatePopupProgressUi();
             UpdatePopupTimerState();
         }
     }
@@ -489,9 +492,9 @@ public sealed class MediaWidget : IWidget
     {
         var root = new StackPanel { Width = 288 }; // 288 + 32 padding = 320px popup
 
-        // Top row: 72px album art (14px radius, soft shadow) + track metadata
-        var topGrid = new Grid { Margin = new Thickness(0, 0, 0, 14) };
-        topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(76) });
+        // Album art and track metadata
+        var topGrid = new Grid();
+        topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(58) });
         topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
         _popupArtImage = new Image { Stretch = Stretch.UniformToFill };
@@ -510,13 +513,13 @@ public sealed class MediaWidget : IWidget
         var artClipHost = new Grid();
         artClipHost.Children.Add(_popupFallbackGlyph);
         artClipHost.Children.Add(_popupArtImage);
-        artClipHost.Clip = new RectangleGeometry(new Rect(0, 0, 72, 72), 14, 14);
+        artClipHost.Clip = new RectangleGeometry(new Rect(0, 0, 56, 56), 11, 11);
 
         var artBorder = new Border
         {
-            Width = 72,
-            Height = 72,
-            CornerRadius = new CornerRadius(14),
+            Width = 58,
+            Height = 58,
+            CornerRadius = new CornerRadius(12),
             Background = TileBgBrush,
             BorderBrush = TileBorderBrush,
             BorderThickness = new Thickness(1),
@@ -537,7 +540,7 @@ public sealed class MediaWidget : IWidget
         var infoStack = new StackPanel
         {
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(14, 0, 0, 0)
+            Margin = new Thickness(10, 0, 0, 0)
         };
 
         _popupTitleText = new TextBlock
@@ -559,7 +562,8 @@ public sealed class MediaWidget : IWidget
         _popupSourceText = new TextBlock
         {
             FontSize = 11,
-            Margin = new Thickness(0, 6, 0, 0)
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, 2, 0, 0)
         };
         _popupSourceText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
 
@@ -589,34 +593,27 @@ public sealed class MediaWidget : IWidget
         };
         _progressTrackBorder.SetResourceReference(Border.BackgroundProperty, "GlassTrackBrush");
 
-        var progressHoverArea = new Grid
+        _timeline = new Grid
         {
             Height = 14,
+            Margin = new Thickness(0, 6, 0, 1),
             Background = Brushes.Transparent,
             VerticalAlignment = VerticalAlignment.Center,
             Children = { _progressTrackBorder }
         };
-        progressHoverArea.MouseEnter += (_, _) => AnimateProgressThickness(8);
-        progressHoverArea.MouseLeave += (_, _) => AnimateProgressThickness(4);
-        root.Children.Add(progressHoverArea);
+        _timeline.MouseEnter += (_, _) => AnimateProgressThickness(8);
+        _timeline.MouseLeave += (_, _) => AnimateProgressThickness(4);
+        root.Children.Add(_timeline);
 
-        var timeGrid = new Grid { Margin = new Thickness(0, 2, 0, 12) };
-        timeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        timeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _transportRow = new Grid { Margin = new Thickness(0, 5, 0, 0) };
+        _popupElapsedText = new TextBlock { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
+        _popupDurationText = new TextBlock { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        foreach (var label in new[] { _popupElapsedText, _popupDurationText })
+        {
+            label.SetResourceReference(FrameworkElement.StyleProperty, "GlassCaptionTextStyle");
+            _transportRow.Children.Add(label);
+        }
 
-        _popupElapsedText = new TextBlock { Text = "0:00" };
-        _popupElapsedText.SetResourceReference(FrameworkElement.StyleProperty, "GlassCaptionTextStyle");
-
-        _popupDurationText = new TextBlock { Text = "0:00" };
-        _popupDurationText.SetResourceReference(FrameworkElement.StyleProperty, "GlassCaptionTextStyle");
-
-        Grid.SetColumn(_popupElapsedText, 0);
-        Grid.SetColumn(_popupDurationText, 1);
-        timeGrid.Children.Add(_popupElapsedText);
-        timeGrid.Children.Add(_popupDurationText);
-        root.Children.Add(timeGrid);
-
-        // Transport controls: Prev (36px), Play/Pause (48px largest accent circle), Next (36px)
         var controls = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -636,9 +633,9 @@ public sealed class MediaWidget : IWidget
 
         var playBtn = new Button
         {
-            Width = 48,
-            Height = 48,
-            Margin = new Thickness(16, 0, 16, 0),
+            Width = 42,
+            Height = 42,
+            Margin = new Thickness(10, 0, 10, 0),
             Content = _popupPlayPauseGlyph,
             BorderThickness = new Thickness(1)
         };
@@ -653,7 +650,8 @@ public sealed class MediaWidget : IWidget
         controls.Children.Add(prevBtn);
         controls.Children.Add(playBtn);
         controls.Children.Add(nextBtn);
-        root.Children.Add(controls);
+        _transportRow.Children.Add(controls);
+        root.Children.Add(_transportRow);
 
         // Optional Spotify Web API (OAuth PKCE) button when configured
         if (!string.IsNullOrWhiteSpace(_config.Widgets.SpotifyClientId))
@@ -726,6 +724,8 @@ public sealed class MediaWidget : IWidget
         _popupArtistText = null;
         _popupSourceText = null;
         _popupPlayPauseGlyph = null;
+        _transportRow = null;
+        _timeline = null;
         _progressTrackBorder = null;
         _progressFillBorder = null;
         _popupElapsedText = null;
@@ -742,6 +742,7 @@ public sealed class MediaWidget : IWidget
     {
         if (_popupTitleText is null || _popupArtistText is null || _popupSourceText is null) return;
 
+        _popupArtistText.Visibility = string.IsNullOrWhiteSpace(_trackArtist) ? Visibility.Collapsed : Visibility.Visible;
         _popupTitleText.Text = _trackTitle;
         _popupArtistText.Text = _trackArtist;
         _popupSourceText.Text = string.IsNullOrWhiteSpace(_sourceApp) ? "Windows Media" : _sourceApp;
@@ -759,10 +760,20 @@ public sealed class MediaWidget : IWidget
         }
     }
 
+    internal void UpdatePlaybackLayout(bool active, TimeSpan duration)
+    {
+        if (_transportRow is null || _timeline is null || _popupElapsedText is null ||
+            _popupDurationText is null || _popupSourceText is null) return;
+        _popupSourceText.Visibility = _transportRow.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+        _timeline.Visibility = _popupElapsedText.Visibility = _popupDurationText.Visibility =
+            active && duration > TimeSpan.Zero ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private void UpdatePopupProgressUi()
     {
         if (_progressFillBorder is null || _popupElapsedText is null || _popupDurationText is null) return;
 
+        UpdatePlaybackLayout(_currentSession is not null, _duration);
         TimeSpan effectivePos = _position;
         if (_isPlaying && _lastTimelineUpdateUtc > DateTimeOffset.MinValue)
         {

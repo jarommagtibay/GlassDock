@@ -79,6 +79,13 @@ public partial class WidgetPopupWindow : Window
         Loaded += (_, _) =>
         {
             PositionRelativeToAnchor(anchorElement, dockPosition);
+            // Downloads loads asynchronously and media sessions can appear or end while open.
+            if (OwnerWidgetId is "stack-downloads" or "media")
+                SizeChanged += (_, _) =>
+                {
+                    if (!_isClosing && anchorElement.IsLoaded)
+                        PositionRelativeToAnchor(anchorElement, dockPosition);
+                };
             PlayOpenAnimation();
         };
 

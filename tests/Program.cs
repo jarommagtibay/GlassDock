@@ -9,6 +9,8 @@ using GlassDock.Core;
 using GlassDock.Models;
 using GlassDock.Services;
 using GlassDock.Views;
+using GlassDock.Widgets.Media;
+using GlassDock.Widgets.Stacks;
 
 int count = 0;
 void Check(bool ok, string label)
@@ -35,12 +37,47 @@ Check(Enumerable.Range(0, 64 * 48).All(i => stripes[4*i+2] == 91 && stripes[4*i+
 Check(Enumerable.Range(0, 64 * 48).Where(i => i % 64 is >= 15 and < 49 && i / 64 is >= 12 and < 36)
     .All(i => Math.Abs(stripes[4*i] - 128) <= 2 && Math.Abs(stripes[4*i+1] - 128) <= 2),
     "Backdrop suppresses sharp strokes on both axes");
+Check(Path.IsPathFullyQualified(NativeMethods.DownloadsPath), "Windows Downloads folder resolves");
+var downloads = Directory.CreateTempSubdirectory("GlassDockDownloads-");
+try
+{
+    var now = DateTime.UtcNow;
+    foreach (var name in new[] { "old.exe", "new.pdf", "pending.crdownload", "test.PART", "hidden.txt" })
+        File.WriteAllText(Path.Combine(downloads.FullName, name), "test");
+    downloads.CreateSubdirectory("folder");
+    File.SetAttributes(Path.Combine(downloads.FullName, "hidden.txt"), FileAttributes.Hidden);
+    File.SetCreationTimeUtc(Path.Combine(downloads.FullName, "old.exe"), now.AddDays(-3));
+    File.SetLastWriteTimeUtc(Path.Combine(downloads.FullName, "new.pdf"), now.AddYears(-1));
+    Check(DownloadsStackPopup.RecentFiles(downloads.FullName).Select(f => f.Name)
+        .SequenceEqual(new[] { "new.pdf", "old.exe" }), "Newest file first despite older modification date, omit partials, folders and hidden files");
+    for (int i = 0; i < 12; i++) File.WriteAllText(Path.Combine(downloads.FullName, $"item{i}.txt"), "");
+    Check(DownloadsStackPopup.RecentFiles(downloads.FullName).Length == 9, "Limit Downloads to nine files");
+}
+finally { downloads.Delete(true); }
+
 Exception layoutFailure = null;
 var thread = new Thread(() =>
 {
     try
     {
         _ = new Application();
+        Application.Current.Resources["GlassIconFontFamily"] = new FontFamily("Segoe Fluent Icons");
+        using (var media = new MediaWidget(new DockConfig()))
+        {
+            var view = media.CreatePopup();
+            double MeasureHeight(bool active, int duration)
+            {
+                media.UpdatePlaybackLayout(active, TimeSpan.FromSeconds(duration));
+                view.Measure(new Size(288, double.PositiveInfinity));
+                return view.DesiredSize.Height;
+            }
+            var idle = MeasureHeight(false, 0);
+            var stream = MeasureHeight(true, 0);
+            var track = MeasureHeight(true, 240);
+            Check(idle <= 60 && stream > idle && track > stream && track <= 135 &&
+                MeasureHeight(false, 0) == idle, $"Compact media idle/stream/track heights {idle}/{stream}/{track}");
+            media.OnPopupClosed();
+        }
         Check(LiquidGlassShaderEffect.IsSupported, "Compile Clear shader");
         var resources = new ResourceDictionary
         {
@@ -55,6 +92,11 @@ var thread = new Thread(() =>
         panel.Measure(bounds);
         var initial = panel.DesiredSize;
         panel.Arrange(new Rect(initial));
+        panel.BackdropImageSource = new WriteableBitmap(1024, 1024, 96, 96, PixelFormats.Bgr32, null);
+        panel.InvalidateMeasure();
+        panel.Measure(bounds);
+        Check(panel.DesiredSize == initial, "Album art backdrop cannot enlarge a popup");
+        panel.BackdropImageSource = null;
         var host = (Grid)panel.Template.FindName("PART_LiquidClipHost", panel);
         var image = (Image)panel.Template.FindName("PART_LiquidBackdropImage", panel);
         host.Visibility = Visibility.Visible;

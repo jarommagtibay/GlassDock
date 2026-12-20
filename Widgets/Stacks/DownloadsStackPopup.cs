@@ -9,19 +9,32 @@ using GlassDock.Services;
 namespace GlassDock.Widgets.Stacks;
 
 /// <summary>
-/// Builds a macOS-style Downloads fan-out stack view showing the most recent files
-/// with gentle fanned curve transforms, cached Shell icons, and one-click open.
+/// Shows recent files from the Windows Downloads folder.
 /// </summary>
 public static class DownloadsStackPopup
 {
-    private const int MaxFanItems = 9;
+    private static readonly HashSet<string> PartialExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".crdownload", ".part", ".partial", ".download", ".tmp", ".opdownload"
+    };
+
+    internal static FileInfo[] RecentFiles(string path) =>
+        new DirectoryInfo(path).EnumerateFiles()
+            .Where(file => (file.Attributes & (FileAttributes.Hidden | FileAttributes.System)) == 0 &&
+                !PartialExtensions.Contains(file.Extension))
+            .OrderByDescending(file => file.CreationTimeUtc)
+            .ThenByDescending(file => file.LastWriteTimeUtc)
+            .ThenBy(file => file.Name, StringComparer.OrdinalIgnoreCase)
+            .Take(9)
+            .ToArray();
+
     private static readonly SolidColorBrush CardBgBrush = FreezeBrush(Color.FromArgb(0x28, 0x80, 0x80, 0x80));
 
     public static UIElement CreateView(string downloadsPath, IconCacheService iconCache, Action closePopup)
     {
         var root = new StackPanel { Width = 310 };
-        var fanPanel = new StackPanel();
-        root.Children.Add(fanPanel);
+        var listPanel = new StackPanel();
+        root.Children.Add(listPanel);
 
         var loadingText = new TextBlock
         {
@@ -31,7 +44,7 @@ public static class DownloadsStackPopup
             Margin = new Thickness(4, 8, 4, 8)
         };
         loadingText.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
-        fanPanel.Children.Add(loadingText);
+        listPanel.Children.Add(loadingText);
 
         var openFolderBtn = new Button
         {
@@ -52,52 +65,24 @@ public static class DownloadsStackPopup
         };
         root.Children.Add(openFolderBtn);
 
-        // Enumerate recent files asynchronously (never block UI thread)
-        _ = Task.Run(() =>
+        _ = LoadAsync();
+        return root;
+
+        async Task LoadAsync()
         {
             try
             {
-                if (!Directory.Exists(downloadsPath)) return Array.Empty<FileSystemInfo>();
-
-                return new DirectoryInfo(downloadsPath)
-                    .EnumerateFileSystemInfos()
-                    .Where(f => (f.Attributes & FileAttributes.Hidden) == 0)
-                    .OrderByDescending(f => f.LastWriteTimeUtc)
-                    .Take(MaxFanItems)
-                    .ToArray();
-            }
-            catch
-            {
-                return Array.Empty<FileSystemInfo>();
-            }
-        }).ContinueWith(async t =>
-        {
-            var entries = await t;
-            await Application.Current.Dispatcher.InvokeAsync(async () =>
-            {
-                fanPanel.Children.Clear();
+                var entries = await Task.Run(() => RecentFiles(downloadsPath));
                 if (entries.Length == 0)
                 {
-                    var empty = new TextBlock
-                    {
-                        Text = "Downloads folder is empty.",
-                        FontSize = 12,
-                        Opacity = 0.65,
-                        Margin = new Thickness(4, 8, 4, 8)
-                    };
-                    empty.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
-                    fanPanel.Children.Add(empty);
+                    loadingText.Text = "No completed downloads found.";
                     return;
                 }
 
-                // Subtle macOS fan-out curve: top entries gently fan outward/rotated
-                for (int i = 0; i < entries.Length; i++)
+                listPanel.Children.Clear();
+                var icons = new List<Task>();
+                foreach (var entry in entries)
                 {
-                    var entry = entries[i];
-                    double fanNorm = entries.Length > 1 ? (double)(entries.Length - 1 - i) / (entries.Length - 1) : 0;
-                    double fanOffsetX = Math.Pow(fanNorm, 1.4) * 10.0;
-                    double fanAngle = -fanNorm * 1.4;
-
                     var rowGrid = new Grid();
                     rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34) });
                     rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -120,10 +105,7 @@ public static class DownloadsStackPopup
                     };
                     nameBlock.SetResourceReference(TextBlock.ForegroundProperty, "TooltipForegroundBrush");
 
-                    string meta = entry is FileInfo fi
-                        ? $"{FormatBytes(fi.Length)} · {fi.LastWriteTime:MMM d, h:mm tt}"
-                        : $"Folder · {entry.LastWriteTime:MMM d}";
-
+                    string meta = $"{FormatBytes(entry.Length)} · {entry.CreationTime:MMM d, h:mm tt}";
                     var metaBlock = new TextBlock
                     {
                         Text = meta,
@@ -140,10 +122,6 @@ public static class DownloadsStackPopup
                     rowGrid.Children.Add(img);
                     rowGrid.Children.Add(textStack);
 
-                    var itemTransform = new TransformGroup();
-                    itemTransform.Children.Add(new RotateTransform(fanAngle));
-                    itemTransform.Children.Add(new TranslateTransform(fanOffsetX, 0));
-
                     var btn = new Button
                     {
                         Content = rowGrid,
@@ -152,9 +130,7 @@ public static class DownloadsStackPopup
                         Margin = new Thickness(0, 0, 0, 4),
                         Background = CardBgBrush,
                         BorderThickness = new Thickness(0),
-                        Cursor = System.Windows.Input.Cursors.Hand,
-                        RenderTransformOrigin = new Point(0.0, 0.5),
-                        RenderTransform = itemTransform
+                        Cursor = System.Windows.Input.Cursors.Hand
                     };
 
                     string fullPath = entry.FullName;
@@ -164,16 +140,24 @@ public static class DownloadsStackPopup
                         closePopup();
                     };
 
-                    fanPanel.Children.Add(btn);
+                    listPanel.Children.Add(btn);
 
-                    // Load icon asynchronously from shared cache
-                    var icon = await iconCache.GetIconAsync(fullPath, entry.Name, 64);
-                    img.Source = icon;
+                    icons.Add(LoadIconAsync(img, entry));
                 }
-            });
-        });
+                await Task.WhenAll(icons);
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"Downloads unavailable: {ex.Message}");
+                if (listPanel.Children.Contains(loadingText))
+                    loadingText.Text = "Could not read the Downloads folder.";
+            }
+        }
 
-        return root;
+        async Task LoadIconAsync(Image image, FileInfo file)
+        {
+            image.Source = await iconCache.GetIconAsync(file.FullName, file.Name, 64);
+        }
     }
 
     private static void OpenPathSafe(string path)

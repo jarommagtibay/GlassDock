@@ -158,7 +158,7 @@ public partial class QuickLauncherWindow : Window
             [
                 Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
                 Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")
+                NativeMethods.DownloadsPath
             ];
 
             foreach (string dir in fileDirs)

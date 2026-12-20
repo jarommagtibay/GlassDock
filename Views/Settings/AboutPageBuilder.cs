@@ -32,7 +32,7 @@ internal static class AboutPageBuilder
         card.SetResourceReference(Border.BackgroundProperty, "GlassSubtleFillBrush");
 
         var cardStack = new StackPanel();
-        var ver = new TextBlock { Text = "GlassDock · Version 0.9.2", FontSize = 14.5, FontWeight = FontWeights.SemiBold };
+        var ver = new TextBlock { Text = "GlassDock · Version 1.0.0 · 2xOps", FontSize = 14.5, FontWeight = FontWeights.SemiBold };
         ver.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
 
         var sub = new TextBlock

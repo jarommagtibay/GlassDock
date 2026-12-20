@@ -10,7 +10,9 @@
     <UseWPF>true</UseWPF>
     <ApplicationIcon>packaging/GlassDock.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>0.9.2</Version>
+    <Version>1.0.0</Version>
+    <Company>2xOps</Company>
+    <Authors>2xOps</Authors>
     <AssemblyName>GlassDock</AssemblyName>
     <RootNamespace>GlassDock</RootNamespace>
     <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>

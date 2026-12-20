@@ -1,5 +1,7 @@
 # GlassDock
 
+[Download the Windows installer](https://github.com/jarommagtibay/GlassDock/releases/latest/download/GlassDock-Setup.exe) · [Portable ZIP](https://github.com/jarommagtibay/GlassDock/releases/latest/download/GlassDock-Portable-win-x64.zip) · [Release notes and checksums](https://github.com/jarommagtibay/GlassDock/releases/latest)
+
 A clean, macOS-style floating frosted-glass dock for Windows 10/11 built with **C# 12, .NET 10, and WPF** (zero third-party UI frameworks).
 
 ## Features
@@ -18,10 +20,10 @@ A clean, macOS-style floating frosted-glass dock for Windows 10/11 built with **
   7. **Pomodoro Timer** — 25/5 focus/break timer with live circular progress ring on the dock icon and completion notification.
   8. **System Monitor** — Live CPU, RAM, and network sparkline graphs (polls every 2 s only while popup is open).
 - **Spotlight-Style Quick Launcher (`Alt+Space`)**: Centered glass search bar for apps, files, and instant math expressions.
-- **Downloads Fan-Out Stack & Recycle Bin**: Recent Downloads fan-out popup with cached Shell icons + Recycle Bin open/empty actions.
+- **Downloads & Recycle Bin**: Nine newest completed files in your Windows Downloads folder, ordered by file creation time, with cached Shell icons + Recycle Bin open/empty actions.
 - **Clean Dock + Settings-Based Customization**: The dock stays minimal with zero add/gear buttons. Open the `760×520` Liquid Glass Settings window via **Right-click dock → Settings...**, **System Tray icon**, **`Ctrl+Alt+D`** (customizable), or **Right-click item → Edit in Settings**. Manage Items (Installed/Store apps, 16 Windows shortcuts, custom `.exe`/folder/file/website with local globe icon, drag-and-drop onto Settings, live reorder, Undo toast), Look (5 presets with Undo, accent swatches + hue strip, Clear/Frosted/Solid glass), Dock (icon size, spacing, magnification, multi-window dots + picker, auto-hide delay, startup), Widgets, and About (JSON Export/Import & Reset).
 
-## Try the Windows x64 preview
+## Install GlassDock for Windows x64
 
 Use Windows 11 or Windows 10 build 19041 or later. Both packages include the .NET runtime.
 
@@ -42,6 +44,6 @@ dotnet run -c Release
 ./build.ps1
 ```
 
-The script restores, builds, runs the regression executable and writes the installer, ZIP, self-contained executable and SHA256SUMS.txt under **artifacts/0.9.2**. These preview builds are unsigned.
+The script restores, builds, runs the regression executable and writes the installer, ZIP, self-contained executable and SHA256SUMS.txt under **artifacts/1.0.0**. These builds are unsigned.
 
 Run `powershell.exe -NoProfile -File tests/Smoke.ps1` on a disposable Windows test account with no installation or running instance and a saved default profile with a backup. It launches the portable and installed apps, cycles the glass styles, checks dock bounds and saved preferences, reinstalls, and removes the test installation. Leave startup, taskbar hiding and screen reservation off.
