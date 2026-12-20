@@ -431,9 +431,10 @@ public partial class App : Application
 
     private static void PerformEmergencyCleanup()
     {
+        GenieWindowEffectService.RestoreSystemMinAnimate();
         AppBarHelper.UnregisterAll();
         TaskbarHelper.RestoreAllTaskbars();
-        Logger.Info("Emergency cleanup executed (AppBar unregistered, taskbar restored).");
+        Logger.Info("Emergency cleanup executed (AppBar unregistered, taskbar and animations restored).");
     }
 
     protected override void OnExit(ExitEventArgs e)

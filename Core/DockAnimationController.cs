@@ -37,6 +37,7 @@ public sealed class DockAnimationController : IDisposable
         public required FrameworkElement SlotElement { get; init; }
         public required ScaleTransform ScaleTransform { get; init; }
         public required TranslateTransform TranslateTransform { get; init; }
+        public TranslateTransform? DotTranslateTransform { get; init; }
 
         public double RestCenterX;
         public double CurrentScale = 1.0;
@@ -49,6 +50,9 @@ public sealed class DockAnimationController : IDisposable
 
         public double BounceStartSeconds = -1.0;
         public bool IsBouncing;
+
+        public double AbsorbStartSeconds = -1.0;
+        public bool IsAbsorbing;
     }
 
     private double _spacing;
@@ -67,7 +71,8 @@ public sealed class DockAnimationController : IDisposable
         object key,
         FrameworkElement slotElement,
         ScaleTransform scaleTransform,
-        TranslateTransform translateTransform)
+        TranslateTransform translateTransform,
+        TranslateTransform? dotTranslateTransform = null)
     {
         if (_disposed) return;
 
@@ -77,7 +82,8 @@ public sealed class DockAnimationController : IDisposable
             Key = key,
             SlotElement = slotElement,
             ScaleTransform = scaleTransform,
-            TranslateTransform = translateTransform
+            TranslateTransform = translateTransform,
+            DotTranslateTransform = dotTranslateTransform
         });
     }
 
@@ -172,6 +178,28 @@ public sealed class DockAnimationController : IDisposable
         EnsureLoopRunning();
     }
 
+    /// <summary>
+    /// Plays a close "absorb" pulse: compresses scale to 0.88 over 90ms, then springs back to 1.0 (~210ms).
+    /// Respects Windows Animation effects and fully stops at idle.
+    /// </summary>
+    public void TriggerAbsorb(object key)
+    {
+        if (_disposed || !GlassWindowHelper.AreAnimationsEnabled()) return;
+
+        var slot = _slots.FirstOrDefault(s => ReferenceEquals(s.Key, key));
+        if (slot is null) return;
+
+        if (!_clock.IsRunning)
+        {
+            _clock.Start();
+            _lastTimestampSeconds = _clock.Elapsed.TotalSeconds;
+        }
+
+        slot.IsAbsorbing = true;
+        slot.AbsorbStartSeconds = _clock.Elapsed.TotalSeconds;
+        EnsureLoopRunning();
+    }
+
     private void ComputeHoverTargets()
     {
         if (_maxScale <= 1.01)
@@ -223,6 +251,25 @@ public sealed class DockAnimationController : IDisposable
         }
     }
 
+    internal void TestApplyPointerImmediate(double pointerCoord, double[] restCenters)
+    {
+        for (int i = 0; i < Math.Min(_slots.Count, restCenters.Length); i++)
+        {
+            _slots[i].RestCenterX = restCenters[i];
+        }
+        _isHovering = true;
+        _pointerXInHost = pointerCoord;
+        ComputeHoverTargets();
+        SnapAllToTargets();
+    }
+
+    internal void TestResetImmediate()
+    {
+        _isHovering = false;
+        foreach (var s in _slots) { s.TargetScale = 1.0; s.TargetOffsetX = 0.0; }
+        SnapAllToTargets();
+    }
+
     private void SnapAllToTargets()
     {
         StopLoop();
@@ -239,7 +286,15 @@ public sealed class DockAnimationController : IDisposable
             slot.ScaleTransform.ScaleY = slot.CurrentScale;
             slot.TranslateTransform.X = Vertical ? (_edge == DockPosition.Left ? -1 : 1) * (liftY) : slot.CurrentOffsetX;
             slot.TranslateTransform.Y = Vertical ? slot.CurrentOffsetX : liftY;
+            ApplyDotOffset(slot, slot.CurrentOffsetX);
         }
+    }
+
+    private void ApplyDotOffset(AnimatedSlot slot, double axisOffset)
+    {
+        if (slot.DotTranslateTransform is null) return;
+        slot.DotTranslateTransform.X = Vertical ? 0.0 : axisOffset;
+        slot.DotTranslateTransform.Y = Vertical ? axisOffset : 0.0;
     }
 
     private void EnsureLoopRunning()
@@ -316,10 +371,38 @@ public sealed class DockAnimationController : IDisposable
                 }
             }
 
-            slot.ScaleTransform.ScaleX = slot.CurrentScale;
-            slot.ScaleTransform.ScaleY = slot.CurrentScale;
+            // Close absorb pulse: 0..90ms compress 1.0 -> 0.88, 90..300ms spring 0.88 -> 1.0
+            double absorbMult = 1.0;
+            if (slot.IsAbsorbing)
+            {
+                double elapsed = now - slot.AbsorbStartSeconds;
+                if (elapsed >= 0.30)
+                {
+                    slot.IsAbsorbing = false;
+                }
+                else if (elapsed < 0.09)
+                {
+                    double t = elapsed / 0.09;
+                    double ease = 1.0 - Math.Pow(1.0 - t, 2.0);
+                    absorbMult = 1.0 - (0.12 * ease);
+                    anyActive = true;
+                }
+                else
+                {
+                    double t = (elapsed - 0.09) / 0.21;
+                    // Damped spring overshoot back to 1.0
+                    double spring = 1.0 - (Math.Exp(-6.0 * t) * Math.Cos(t * Math.PI * 1.35));
+                    absorbMult = 0.88 + (0.12 * spring);
+                    anyActive = true;
+                }
+            }
+
+            double finalScale = slot.CurrentScale * absorbMult;
+            slot.ScaleTransform.ScaleX = finalScale;
+            slot.ScaleTransform.ScaleY = finalScale;
             slot.TranslateTransform.X = Vertical ? (_edge == DockPosition.Left ? -1 : 1) * (liftY + bounceY) : slot.CurrentOffsetX;
             slot.TranslateTransform.Y = Vertical ? slot.CurrentOffsetX : liftY + bounceY;
+            ApplyDotOffset(slot, slot.CurrentOffsetX);
 
             bool scaleMoving = Math.Abs(slot.TargetScale - slot.CurrentScale) > 0.001
                             || Math.Abs(slot.ScaleVelocity) > 0.006;
@@ -330,7 +413,7 @@ public sealed class DockAnimationController : IDisposable
             {
                 anyActive = true;
             }
-            else if (!_isHovering && !slot.IsBouncing)
+            else if (!_isHovering && !slot.IsBouncing && !slot.IsAbsorbing)
             {
                 slot.CurrentScale = 1.0;
                 slot.ScaleVelocity = 0.0;
@@ -340,6 +423,7 @@ public sealed class DockAnimationController : IDisposable
                 slot.ScaleTransform.ScaleY = 1.0;
                 slot.TranslateTransform.X = 0.0;
                 slot.TranslateTransform.Y = 0.0;
+                ApplyDotOffset(slot, 0.0);
             }
         }
 

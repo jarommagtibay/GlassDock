@@ -19,6 +19,8 @@ void Check(bool ok, string label)
     Console.WriteLine($"PASS {++count} {label}");
 }
 Check(Marshal.SizeOf<NativeMethods.NOTIFYICONDATA>() == 976, "64-bit tray structure");
+var (selfElev, selfIntegrity) = ElevationHelper.InspectProcessElevation((uint)Environment.ProcessId);
+Check(!string.IsNullOrWhiteSpace(selfIntegrity) && selfIntegrity != "Unknown", $"Process elevation & integrity detection ({selfIntegrity}, elevated={selfElev})");
 foreach (var (input, expected) in new[] { ("-2^2",-4d), ("2^-2",0.25), ("2^3^2",512d), ("(2+3)*4",20d) })
     Check(SimpleMathEvaluator.TryEvaluate(input, out var result) && result == expected, input);
 foreach (var bad in new[] { "1/0", "1+", new string('-', 100000)+"1", new string('(', 10000) })
@@ -148,6 +150,42 @@ var thread = new Thread(() =>
                 throw new Exception("Fallback transition mismatch");
         }
         Check(true, "100 Liquid Glass/fallback cycles hide frosted layers, preserve layout, and release backdrop");
+
+        // Step 1: Verify running dots follow dock-axis neighbor offset across Bottom, Left, and Right without lift/scale
+        foreach (var edge in new[] { DockPosition.Bottom, DockPosition.Left, DockPosition.Right })
+        {
+            using var anim = new DockAnimationController();
+            anim.Configure(48, 1.6, 6, edge);
+            var slots = Enumerable.Range(0, 3).Select(_ => (
+                Key: new object(),
+                El: new Border { Width = 48, Height = 56 },
+                Scale: new ScaleTransform(1, 1),
+                IconTx: new TranslateTransform(0, 0),
+                DotTx: new TranslateTransform(0, 0)
+            )).ToArray();
+            foreach (var s in slots) anim.RegisterSlot(s.Key, s.El, s.Scale, s.IconTx, s.DotTx);
+            anim.TestApplyPointerImmediate(24, [24, 78, 132]);
+            bool vertical = edge != DockPosition.Bottom;
+            foreach (var s in slots)
+            {
+                if (vertical)
+                {
+                    if (Math.Abs(s.DotTx.Y - s.IconTx.Y) > 0.001 || Math.Abs(s.DotTx.X) > 0.001)
+                        throw new Exception($"Dot vertical offset mismatch on {edge}");
+                }
+                else
+                {
+                    if (Math.Abs(s.DotTx.X - s.IconTx.X) > 0.001 || Math.Abs(s.DotTx.Y) > 0.001)
+                        throw new Exception($"Dot horizontal offset mismatch on {edge}");
+                }
+            }
+            if (Math.Abs(vertical ? slots[2].DotTx.Y : slots[2].DotTx.X) < 0.5)
+                throw new Exception($"Expected non-zero neighbor offset on {edge}");
+            anim.TestResetImmediate();
+            if (slots.Any(s => s.DotTx.X != 0 || s.DotTx.Y != 0))
+                throw new Exception($"Dot transform did not reset to zero on {edge}");
+        }
+        Check(true, "Running dots follow icon neighbor offset on Bottom/Left/Right without lift and reset at idle");
     }
     catch (Exception ex) { layoutFailure = ex; }
 });

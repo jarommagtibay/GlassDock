@@ -115,6 +115,7 @@ internal static class DiagnosticsOverlayBuilder
         var dock = app?.PrimaryDock;
 
         sb.AppendLine($"GlassDock Diagnostics — {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+        sb.AppendLine($"GlassDock elevated: {(Core.ElevationHelper.IsCurrentProcessElevated ? "Yes (Administrator)" : "No (Standard user)")}");
         string? fallbackReason = Core.GlassWindowHelper.GetAutomaticFallbackReason(host.SettingsService.Current.Appearance);
         sb.AppendLine($"Glass renderer: {(fallbackReason is null ? "Liquid Glass (Live Refraction Active)" : $"Automatic Fallback ({fallbackReason})")}");
         sb.AppendLine($"ShowInScreenshots: {host.SettingsService.Current.Appearance.ShowInScreenshots} | Shader supported: {Core.LiquidGlassShaderEffect.IsSupported} | Transparency enabled: {Core.GlassWindowHelper.IsSystemTransparencyEnabled()} | Battery Saver: {Core.GlassWindowHelper.IsBatterySaverActive()}");
@@ -157,7 +158,7 @@ internal static class DiagnosticsOverlayBuilder
         foreach (var w in item.Windows)
         {
             sb.AppendLine($"    - Title: \"{w.Title}\" | Class: {w.ClassName} | Process: {w.ProcessName} | HWND: 0x{w.Handle.ToInt64():X}");
-            sb.AppendLine($"      Passed rules: {w.PassedRules}");
+            sb.AppendLine($"      Integrity: {w.IntegrityLevel} | Elevated: {(w.IsElevated ? "Yes" : "No")} | Passed rules: {w.PassedRules}");
         }
     }
 }

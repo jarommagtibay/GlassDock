@@ -215,23 +215,41 @@ public static class TaskbarHelper
     public static void OpenNotificationCenter() => SendWinCombo(NativeMethods.VK_N);
     public static void ToggleShowDesktop() => SendWinCombo(NativeMethods.VK_D);
 
-    private static void SendWinCombo(byte? secondVk)
+    private static void SendWinCombo(ushort? secondVk)
     {
         try
         {
-            NativeMethods.keybd_event(NativeMethods.VK_LWIN, 0, 0, UIntPtr.Zero);
+            var list = new List<NativeMethods.INPUT>(4)
+            {
+                MakeKeyInput(NativeMethods.VK_LWIN, keyUp: false)
+            };
             if (secondVk.HasValue)
             {
-                NativeMethods.keybd_event(secondVk.Value, 0, 0, UIntPtr.Zero);
-                NativeMethods.keybd_event(secondVk.Value, 0, NativeMethods.KEYEVENTF_KEYUP, UIntPtr.Zero);
+                list.Add(MakeKeyInput(secondVk.Value, keyUp: false));
+                list.Add(MakeKeyInput(secondVk.Value, keyUp: true));
             }
-            NativeMethods.keybd_event(NativeMethods.VK_LWIN, 0, NativeMethods.KEYEVENTF_KEYUP, UIntPtr.Zero);
+            list.Add(MakeKeyInput(NativeMethods.VK_LWIN, keyUp: true));
+
+            NativeMethods.SendInput((uint)list.Count, [.. list], System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.INPUT>());
         }
         catch (Exception ex)
         {
             Logger.Warn($"Could not invoke Windows shell shortcut: {ex.Message}");
         }
     }
+
+    private static NativeMethods.INPUT MakeKeyInput(ushort vk, bool keyUp) => new()
+    {
+        type = NativeMethods.INPUT_KEYBOARD,
+        U = new NativeMethods.InputUnion
+        {
+            ki = new NativeMethods.KEYBDINPUT
+            {
+                wVk = vk,
+                dwFlags = keyUp ? NativeMethods.KEYEVENTF_KEYUP : 0
+            }
+        }
+    };
 
     #endregion
 }

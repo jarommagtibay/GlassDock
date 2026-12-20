@@ -136,11 +136,40 @@ internal static class DockPageBuilder
         tbLabel.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
         stack.Children.Add(tbLabel);
 
-        AddToggle(stack, "Search button", beh.ShowSearchButton, v =>
+        AddToggle(stack, "Show Search", beh.ShowSearchButton, v =>
         {
             beh.ShowSearchButton = v;
             host.NotifyDockLive("Dock", saveNow: true);
         });
+
+        var searchActionRow = new Grid { Margin = new Thickness(0, 2, 0, 8) };
+        searchActionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        searchActionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var searchActionLbl = new TextBlock { Text = "Search opens", FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
+        searchActionLbl.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+
+        var searchSegWrap = new Border { CornerRadius = new CornerRadius(11), Padding = new Thickness(3) };
+        searchSegWrap.SetResourceReference(Border.BackgroundProperty, "GlassSubtleFillBrush");
+        var searchSegStack = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var (mode, label) in new[] { (SearchActionMode.QuickLauncher, "Quick Launcher"), (SearchActionMode.WindowsSearch, "Windows Search") })
+        {
+            var captured = mode;
+            var rb = new RadioButton { Content = label, IsChecked = beh.SearchAction == captured, GroupName = "SearchActionSeg" };
+            rb.SetResourceReference(FrameworkElement.StyleProperty, "GlassSegmentItemStyle");
+            rb.Checked += (_, _) =>
+            {
+                beh.SearchAction = captured;
+                host.NotifyDockLive("Dock", saveNow: true);
+            };
+            searchSegStack.Children.Add(rb);
+        }
+        searchSegWrap.Child = searchSegStack;
+        Grid.SetColumn(searchActionLbl, 0);
+        Grid.SetColumn(searchSegWrap, 1);
+        searchActionRow.Children.Add(searchActionLbl);
+        searchActionRow.Children.Add(searchSegWrap);
+        stack.Children.Add(searchActionRow);
 
         AddToggle(stack, "Task View button", beh.ShowTaskViewButton, v =>
         {
@@ -205,6 +234,62 @@ internal static class DockPageBuilder
         hkGrid.Children.Add(hkLbl);
         hkGrid.Children.Add(hkBox);
         stack.Children.Add(hkGrid);
+
+        // Advanced section (Step 3 elevated scheduled task + Step 5 experimental genie added next)
+        var advLabel = new TextBlock
+        {
+            Text = "Advanced",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 14, 0, 4)
+        };
+        advLabel.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+        stack.Children.Add(advLabel);
+
+        var adminToggle = new CheckBox
+        {
+            Content = "Run GlassDock as administrator",
+            IsChecked = Core.ElevationHelper.IsElevatedScheduledTaskEnabled()
+        };
+        adminToggle.SetResourceReference(FrameworkElement.StyleProperty, "GlassToggleSwitchStyle");
+        adminToggle.Click += (_, _) =>
+        {
+            bool desired = adminToggle.IsChecked == true;
+            bool ok = Core.ElevationHelper.SetElevatedScheduledTask(desired);
+            if (!ok)
+            {
+                adminToggle.IsChecked = !desired;
+            }
+            else if (desired)
+            {
+                SettingsService.ShowQuietToast("Elevated logon task created (applies on next sign-in)");
+            }
+        };
+        stack.Children.Add(adminToggle);
+
+        var adminWarn = new TextBlock
+        {
+            Text = "Creates a logon scheduled task with highest privileges so GlassDock can control elevated apps (such as Task Manager). Warning: apps launched from the dock will also run elevated as administrator.",
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 8)
+        };
+        adminWarn.SetResourceReference(FrameworkElement.StyleProperty, "GlassCaptionTextStyle");
+        stack.Children.Add(adminWarn);
+
+        AddToggle(stack, "Experimental: window genie effect", beh.ExperimentalGenieEffect, v =>
+        {
+            beh.ExperimentalGenieEffect = v;
+            host.NotifyDockLive("Dock", saveNow: true);
+        });
+
+        var genieHint = new TextBlock
+        {
+            Text = "Plays a 3D mesh genie squeeze toward the dock icon on minimize, restore, and close. Temporarily disables Windows' native minimize animation while on and restores it automatically on exit or toggle off. Skips elevated or uncapturable windows.",
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 8)
+        };
+        genieHint.SetResourceReference(FrameworkElement.StyleProperty, "GlassCaptionTextStyle");
+        stack.Children.Add(genieHint);
 
         scroll.Content = stack;
         return scroll;

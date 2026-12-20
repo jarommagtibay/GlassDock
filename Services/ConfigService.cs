@@ -113,9 +113,11 @@ public sealed class ConfigService
             ShowAllRunningApps = true,
             ShowOnAllMonitors = false,
             LaunchAtStartup = true,
-            ShowSearchButton = false,
+            ShowSearchButton = true,
+            SearchAction = SearchActionMode.QuickLauncher,
             ShowTaskViewButton = false,
             ShowNotificationCenterButton = false,
+            ExperimentalGenieEffect = false,
             SettingsHotkey = "Ctrl+Alt+D"
         },
         PinnedApps = [],

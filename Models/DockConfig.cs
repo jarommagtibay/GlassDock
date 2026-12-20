@@ -59,6 +59,13 @@ public enum DockPosition
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
+public enum SearchActionMode
+{
+    QuickLauncher,
+    WindowsSearch
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
 public enum DockItemType
 {
     ClassicApp,
@@ -129,9 +136,11 @@ public sealed class BehaviorConfig
     public bool ShowAllRunningApps { get; set; } = true;
     public bool ShowOnAllMonitors { get; set; } = false;
     public bool LaunchAtStartup { get; set; } = true;
-    public bool ShowSearchButton { get; set; } = false;
+    public bool ShowSearchButton { get; set; } = true;
+    public SearchActionMode SearchAction { get; set; } = SearchActionMode.QuickLauncher;
     public bool ShowTaskViewButton { get; set; } = false;
     public bool ShowNotificationCenterButton { get; set; } = false;
+    public bool ExperimentalGenieEffect { get; set; } = false;
     public string SettingsHotkey { get; set; } = "Ctrl+Alt+D";
 }
 

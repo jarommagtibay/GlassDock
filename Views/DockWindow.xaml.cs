@@ -43,6 +43,8 @@ public partial class DockWindow : Window
     private readonly AutoHideController _autoHideController;
     private readonly WidgetManager _widgetManager = new();
     private readonly DesktopBackdropCaptureService _liquidCaptureService;
+    private readonly GenieWindowEffectService? _genieEffectService;
+    private bool _genieHooksAttached;
     private readonly uint _taskbarCreatedMsg = NativeMethods.RegisterWindowMessage("TaskbarCreated");
     private readonly int _monitorIndex;
     private readonly bool _isPrimaryInstance;
@@ -121,6 +123,11 @@ public partial class DockWindow : Window
         _liquidCaptureService = new DesktopBackdropCaptureService(this, GetDockPillCaptureRectPx);
         _liquidCaptureService.FrameUpdated += OnLiquidBackdropFrameUpdated;
         _liquidCaptureService.CaptureFailed += OnLiquidBackdropFailed;
+
+        if (_isPrimaryInstance)
+        {
+            _genieEffectService = new GenieWindowEffectService(Dispatcher);
+        }
 
         InitializeComponent();
 
@@ -567,6 +574,7 @@ public partial class DockWindow : Window
         if (_isPrimaryInstance)
         {
             TaskbarHelper.SetTaskbarHidden(_config.Behavior.HideWindowsTaskbar);
+            SyncGenieEffectHooks(_config.Behavior.ExperimentalGenieEffect);
             RegisterSettingsHotkey();
         }
 
@@ -801,8 +809,25 @@ public partial class DockWindow : Window
     private void OnSearchButtonClick(object sender, MouseButtonEventArgs e)
     {
         e.Handled = true;
+        InvokeSearchAction();
+    }
+
+    private void OnSearchButtonKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.Enter or Key.Space) { e.Handled = true; InvokeSearchAction(); }
+    }
+
+    private void InvokeSearchAction()
+    {
         _animationController.TriggerBounce(SearchButtonSlot);
-        TaskbarHelper.OpenWindowsSearch();
+        if (_config.Behavior.SearchAction == SearchActionMode.WindowsSearch)
+        {
+            TaskbarHelper.OpenWindowsSearch();
+        }
+        else
+        {
+            ToggleQuickLauncher();
+        }
     }
 
     private void OnTaskViewButtonClick(object sender, MouseButtonEventArgs e)
@@ -846,16 +871,39 @@ public partial class DockWindow : Window
         {
             _itemSlotElements[item] = slot;
             var (scale, translate) = AttachMutableTransforms(host);
-            _animationController.RegisterSlot(item, slot, scale, translate);
+
+            TranslateTransform? dotTranslate = null;
+            FrameworkElement? dotsHost = FindDescendantByName(slot, "RunningDotsHost");
+            if (dotsHost is not null)
+            {
+                dotTranslate = new TranslateTransform(0.0, 0.0);
+                dotsHost.RenderTransform = dotTranslate;
+            }
+
+            _animationController.RegisterSlot(item, slot, scale, translate, dotTranslate);
             _animationController.RefreshSlotCenters(DockContentPanel);
 
-            // Grow-in animation (0.6 -> 1.0, 200ms) for newly opened unpinned running apps
+            // Grow-in animation (0.6 -> 1.0, 200ms) for newly opened unpinned running apps,
+            // with running dots fading in cleanly after the grow-in completes.
             if (item.Kind == DockItemKind.RunningApp && GlassWindowHelper.AreAnimationsEnabled())
             {
                 var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
                 var dur = TimeSpan.FromMilliseconds(200);
                 scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.6, 1.0, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
                 scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.6, 1.0, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
+
+                if (dotsHost is not null)
+                {
+                    dotsHost.Opacity = 0.0;
+                    var dotFade = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(140))
+                    {
+                        BeginTime = dur,
+                        EasingFunction = ease,
+                        FillBehavior = FillBehavior.Stop
+                    };
+                    dotFade.Completed += (_, _) => dotsHost.Opacity = 1.0;
+                    dotsHost.BeginAnimation(OpacityProperty, dotFade);
+                }
             }
         }
     }
@@ -947,7 +995,38 @@ public partial class DockWindow : Window
         if (launched)
         {
             _animationController.TriggerBounce(item);
+            PlayIconGlowRipple(item, isLaunchRipple: true);
         }
+    }
+
+    private void PlayIconGlowRipple(DockItemModel item, bool isLaunchRipple)
+    {
+        if (!GlassWindowHelper.AreAnimationsEnabled()) return;
+        if (!_itemSlotElements.TryGetValue(item, out var slotEl) || !slotEl.IsLoaded) return;
+        if (FindDescendantByName(slotEl, "IconGlowRipple") is not FrameworkElement ripple) return;
+
+        var scale = ripple.RenderTransform as ScaleTransform ?? new ScaleTransform(1.0, 1.0);
+        ripple.RenderTransform = scale;
+
+        var dur = TimeSpan.FromMilliseconds(isLaunchRipple ? 420 : 280);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+
+        var fade = new DoubleAnimation(isLaunchRipple ? 0.55 : 0.42, 0.0, dur)
+        {
+            EasingFunction = ease,
+            FillBehavior = FillBehavior.Stop
+        };
+        fade.Completed += (_, _) =>
+        {
+            ripple.Opacity = 0.0;
+            scale.ScaleX = 1.0;
+            scale.ScaleY = 1.0;
+        };
+
+        double toScale = isLaunchRipple ? 1.48 : 1.24;
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.88, toScale, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.88, toScale, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
+        ripple.BeginAnimation(OpacityProperty, fade);
     }
 
     private void OpenWindowPickerPopup(FrameworkElement anchor, DockItemModel item)
@@ -1053,6 +1132,7 @@ public partial class DockWindow : Window
         openNew.Click += (_, _) =>
         {
             _animationController.TriggerBounce(item);
+            PlayIconGlowRipple(item, isLaunchRipple: true);
             RunningAppsService.LaunchItem(item);
         };
         menu.Items.Add(openNew);
@@ -1084,7 +1164,20 @@ public partial class DockWindow : Window
         if (item.IsRunning)
         {
             var closeWin = new MenuItem { Header = "Close Window", Style = itemStyle };
-            closeWin.Click += (_, _) => RunningAppsService.CloseActiveWindow(item);
+            closeWin.Click += (_, _) =>
+            {
+                if (_genieEffectService is { IsEnabled: true })
+                {
+                    IntPtr hwnd = item.ActiveWindowHandle != IntPtr.Zero && NativeMethods.IsWindow(item.ActiveWindowHandle)
+                        ? item.ActiveWindowHandle
+                        : item.WindowHandles.FirstOrDefault(NativeMethods.IsWindow);
+                    if (hwnd != IntPtr.Zero && TryGetItemIconCenterPx(item, out var centerPx))
+                    {
+                        _genieEffectService.TryPlayGenie(hwnd, centerPx, _config.Behavior.Position, intoDock: true, isAutoHidden: _isAutoHidden);
+                    }
+                }
+                RunningAppsService.CloseActiveWindow(item);
+            };
             menu.Items.Add(closeWin);
 
             var quit = new MenuItem { Header = "Quit", Style = itemStyle };
@@ -1287,12 +1380,19 @@ public partial class DockWindow : Window
             }
             else
             {
+                bool wasRunning = pinned.IsRunning;
                 pinned.IsRunning = false;
                 pinned.ProcessId = 0;
                 pinned.ActiveWindowHandle = IntPtr.Zero;
                 pinned.WindowCount = 0;
                 pinned.WindowHandles.Clear();
                 pinned.Windows.Clear();
+
+                if (wasRunning)
+                {
+                    _animationController.TriggerAbsorb(pinned);
+                    PlayIconGlowRipple(pinned, isLaunchRipple: false);
+                }
             }
         }
 
@@ -1383,25 +1483,36 @@ public partial class DockWindow : Window
             return;
         }
 
+        // Step 4: Absorb to 0.88 in 90ms with glow pulse, then shrink out over 200ms
+        PlayIconGlowRipple(item, isLaunchRipple: false);
         slotEl.RenderTransformOrigin = new Point(0.5, 0.8);
         var scale = new ScaleTransform(1.0, 1.0);
         slotEl.RenderTransform = scale;
 
-        var dur = TimeSpan.FromMilliseconds(200);
-        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
-        var fade = new DoubleAnimation(1.0, 0.0, dur) { EasingFunction = ease };
-        fade.Completed += (_, _) =>
+        var absorbDur = TimeSpan.FromMilliseconds(90);
+        var shrinkDur = TimeSpan.FromMilliseconds(200);
+        var easeIn = new CubicEase { EasingMode = EasingMode.EaseIn };
+
+        var absorbAnim = new DoubleAnimation(1.0, 0.88, absorbDur) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+        absorbAnim.Completed += (_, _) =>
         {
-            _shrinkingOutItems.Remove(item);
-            RunningItems.Remove(item);
-            RunningAppsSeparator.Visibility = (PinnedItems.Count > 0 && RunningItems.Count > 0)
-                ? Visibility.Visible
-                : Visibility.Collapsed;
+            var fade = new DoubleAnimation(1.0, 0.0, shrinkDur) { EasingFunction = easeIn };
+            fade.Completed += (_, _) =>
+            {
+                _shrinkingOutItems.Remove(item);
+                RunningItems.Remove(item);
+                RunningAppsSeparator.Visibility = (PinnedItems.Count > 0 && RunningItems.Count > 0)
+                    ? Visibility.Visible
+                    : Visibility.Collapsed;
+            };
+
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.88, 0.55, shrinkDur) { EasingFunction = easeIn });
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.88, 0.55, shrinkDur) { EasingFunction = easeIn });
+            slotEl.BeginAnimation(OpacityProperty, fade);
         };
 
-        scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.0, 0.55, dur) { EasingFunction = ease });
-        scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.0, 0.55, dur) { EasingFunction = ease });
-        slotEl.BeginAnimation(OpacityProperty, fade);
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, absorbAnim);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.0, 0.88, absorbDur) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
     }
 
     private static readonly Dictionary<string, string> ShortcutTargets = new(StringComparer.OrdinalIgnoreCase);
@@ -1451,6 +1562,11 @@ public partial class DockWindow : Window
 
         if (pinnedExe.Equals("calc", StringComparison.OrdinalIgnoreCase)
             && running.ProcessName.Equals("CalculatorApp", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (pinnedExe.Equals("taskmgr", StringComparison.OrdinalIgnoreCase)
+            && (running.ProcessName.Equals("Taskmgr", StringComparison.OrdinalIgnoreCase)
+                || running.DisplayName.Contains("Task Manager", StringComparison.OrdinalIgnoreCase)))
             return true;
 
         if (isUwp
@@ -1545,12 +1661,86 @@ public partial class DockWindow : Window
         }
     }
 
+    private void SyncGenieEffectHooks(bool enabled)
+    {
+        if (_genieEffectService is null) return;
+        _genieEffectService.SetEnabled(enabled);
+
+        if (enabled && !_genieHooksAttached)
+        {
+            _runningAppsService.WindowMinimizeChanged += OnWindowMinimizeChanged;
+            _runningAppsService.ForegroundWindowChanged += OnForegroundWindowChanged;
+            _runningAppsService.WindowDestroyed += OnWindowDestroyedForGenie;
+            _genieHooksAttached = true;
+        }
+        else if (!enabled && _genieHooksAttached)
+        {
+            _runningAppsService.WindowMinimizeChanged -= OnWindowMinimizeChanged;
+            _runningAppsService.ForegroundWindowChanged -= OnForegroundWindowChanged;
+            _runningAppsService.WindowDestroyed -= OnWindowDestroyedForGenie;
+            _genieHooksAttached = false;
+        }
+    }
+
+    private void OnWindowMinimizeChanged(IntPtr hwnd, bool isMinimizing)
+    {
+        if (_isClosing || _genieEffectService is not { IsEnabled: true }) return;
+        var item = FindDockItemByWindowHandle(hwnd);
+        if (item is not null && TryGetItemIconCenterPx(item, out var centerPx))
+        {
+            _genieEffectService.TryPlayGenie(hwnd, centerPx, _config.Behavior.Position, intoDock: isMinimizing, isAutoHidden: _isAutoHidden);
+        }
+    }
+
+    private void OnForegroundWindowChanged(IntPtr hwnd)
+    {
+        if (_isClosing || _genieEffectService is not { IsEnabled: true }) return;
+        _genieEffectService.NotifyForegroundWindow(hwnd);
+    }
+
+    private void OnWindowDestroyedForGenie(IntPtr hwnd)
+    {
+        if (_isClosing || _genieEffectService is not { IsEnabled: true }) return;
+        var item = FindDockItemByWindowHandle(hwnd);
+        if (item is not null && TryGetItemIconCenterPx(item, out var centerPx))
+        {
+            _genieEffectService.TryPlayGenie(hwnd, centerPx, _config.Behavior.Position, intoDock: true, isAutoHidden: _isAutoHidden, useCacheOnly: true);
+        }
+        _genieEffectService.RemoveCachedSnapshot(hwnd);
+    }
+
+    private DockItemModel? FindDockItemByWindowHandle(IntPtr hwnd) =>
+        PinnedItems.FirstOrDefault(i => i.WindowHandles.Contains(hwnd))
+        ?? RunningItems.FirstOrDefault(i => i.WindowHandles.Contains(hwnd));
+
+    private bool TryGetItemIconCenterPx(DockItemModel item, out Point centerPx)
+    {
+        centerPx = default;
+        if (!_itemSlotElements.TryGetValue(item, out var slot) || !slot.IsLoaded || slot.ActualWidth <= 0)
+            return false;
+        try
+        {
+            centerPx = slot.PointToScreen(new Point(slot.ActualWidth * 0.5, slot.ActualHeight * 0.5));
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private void OnDockClosed(object? sender, EventArgs e)
     {
         _isClosing = true;
 
         CloseActiveWidgetPopup();
         _widgetManager.Dispose();
+
+        if (_genieEffectService is not null)
+        {
+            SyncGenieEffectHooks(false);
+            _genieEffectService.Dispose();
+        }
 
         _autoHideController.HiddenStateChanged -= OnAutoHideStateChanged;
         _autoHideController.Dispose();

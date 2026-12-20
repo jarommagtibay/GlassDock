@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Threading;
 using GlassDock.Core;
@@ -67,6 +69,9 @@ public sealed class RunningAppsService : IDisposable
     public IReadOnlyList<RunningAppGroup> CurrentApps { get; private set; } = [];
 
     public event EventHandler<IReadOnlyList<RunningAppGroup>>? RunningAppsChanged;
+    public event Action<IntPtr, bool>? WindowMinimizeChanged;
+    public event Action<IntPtr>? ForegroundWindowChanged;
+    public event Action<IntPtr>? WindowDestroyed;
 
     public RunningAppsService(Dispatcher dispatcher)
     {
@@ -136,6 +141,24 @@ public sealed class RunningAppsService : IDisposable
         if (_disposed || hwnd == IntPtr.Zero || idObject != NativeMethods.OBJID_WINDOW || idChild != 0)
         {
             return;
+        }
+
+        // Dispatch lightweight lifecycle signals for optional Genie effect (no-op when unsubscribed)
+        if (eventType == NativeMethods.EVENT_SYSTEM_MINIMIZESTART && WindowMinimizeChanged is { } minStart)
+        {
+            _dispatcher.BeginInvoke(() => minStart(hwnd, true));
+        }
+        else if (eventType == NativeMethods.EVENT_SYSTEM_MINIMIZEEND && WindowMinimizeChanged is { } minEnd)
+        {
+            _dispatcher.BeginInvoke(() => minEnd(hwnd, false));
+        }
+        else if (eventType == NativeMethods.EVENT_SYSTEM_FOREGROUND && ForegroundWindowChanged is { } fgChanged)
+        {
+            _dispatcher.BeginInvoke(() => fgChanged(hwnd));
+        }
+        else if (eventType == NativeMethods.EVENT_OBJECT_DESTROY && WindowDestroyed is { } winDestroyed)
+        {
+            _dispatcher.BeginInvoke(() => winDestroyed(hwnd));
         }
 
         // Coalesce bursts from background browsers/Electron apps before touching the UI Dispatcher
@@ -244,6 +267,20 @@ public sealed class RunningAppsService : IDisposable
                     ? Path.GetFileNameWithoutExtension(exePath)
                     : GetProcessNameFallback((int)pid);
 
+                // Elevated/protected fallback: match well-known system tools like Task Manager even if path query is restricted
+                if (string.IsNullOrWhiteSpace(procName) && className.Equals("TaskManagerWindow", StringComparison.OrdinalIgnoreCase))
+                {
+                    procName = "Taskmgr";
+                    if (string.IsNullOrWhiteSpace(exePath))
+                    {
+                        exePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "Taskmgr.exe");
+                    }
+                }
+                else if (string.IsNullOrWhiteSpace(exePath) && procName.Equals("Taskmgr", StringComparison.OrdinalIgnoreCase))
+                {
+                    exePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "Taskmgr.exe");
+                }
+
                 // Strict UWP / ApplicationFrameHost verification:
                 // Only keep an ApplicationFrameHost frame if it hosts a REAL visible, uncloaked child app window.
                 if (procName.Equals("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase)
@@ -274,6 +311,8 @@ public sealed class RunningAppsService : IDisposable
                 string title = GetWindowTitle(hwnd);
                 if (string.IsNullOrWhiteSpace(title)) return true;
 
+                var (isElevated, integrityLevel) = ElevationHelper.InspectProcessElevation(pid);
+
                 if (exePath.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase)
                     || className.Equals("ApplicationFrameWindow", StringComparison.OrdinalIgnoreCase))
                     exePath = StoreTarget(pid) ?? exePath;
@@ -302,7 +341,9 @@ public sealed class RunningAppsService : IDisposable
                     procName,
                     width,
                     height,
-                    passedRules));
+                    passedRules,
+                    isElevated,
+                    integrityLevel));
 
                 if (hwnd == foregroundHwnd)
                 {
@@ -590,8 +631,8 @@ public sealed class RunningAppsService : IDisposable
     {
         if (forceNewInstance || item.OpenNewInstance || !item.IsRunning || item.WindowHandles.Count == 0)
         {
-            LaunchItem(item);
-            return true;
+            var (ok, _) = LaunchItemWithStatus(item);
+            return ok;
         }
 
         IntPtr targetHwnd = item.ActiveWindowHandle != IntPtr.Zero && NativeMethods.IsWindow(item.ActiveWindowHandle)
@@ -600,8 +641,23 @@ public sealed class RunningAppsService : IDisposable
 
         if (targetHwnd == IntPtr.Zero)
         {
-            LaunchItem(item);
-            return true;
+            var (ok, _) = LaunchItemWithStatus(item);
+            return ok;
+        }
+
+        var (targetElevated, integrity) = ElevationHelper.InspectWindowElevation(targetHwnd);
+        if (targetElevated && !ElevationHelper.IsCurrentProcessElevated)
+        {
+            Logger.Info($"Dock click on elevated target '{item.Name}' (hwnd=0x{targetHwnd.ToInt64():X}, integrity={integrity}): UIPI blocks minimize/SetForegroundWindow; re-launching target to activate.");
+            if (!string.IsNullOrWhiteSpace(item.TargetPath))
+            {
+                var (ok, cancelled) = LaunchItemWithStatus(item, suppressGenericToast: true);
+                if (ok) return true;
+                if (cancelled) return false;
+            }
+
+            SettingsService.ShowQuietToast("This app runs as administrator, so GlassDock can't control it.");
+            return false;
         }
 
         IntPtr foreground = NativeMethods.GetForegroundWindow();
@@ -609,7 +665,9 @@ public sealed class RunningAppsService : IDisposable
 
         if (isFocused)
         {
-            NativeMethods.ShowWindow(targetHwnd, NativeMethods.SW_MINIMIZE);
+            bool minOk = NativeMethods.ShowWindow(targetHwnd, NativeMethods.SW_MINIMIZE);
+            int err = Marshal.GetLastWin32Error();
+            Logger.Info($"Minimize '{item.Name}' (hwnd=0x{targetHwnd.ToInt64():X}, elevated={targetElevated}): result={minOk}, win32Err={err}");
             return false;
         }
 
@@ -617,16 +675,17 @@ public sealed class RunningAppsService : IDisposable
         return false;
     }
 
+    public static void LaunchItem(DockItemModel item) => _ = LaunchItemWithStatus(item);
+
     /// <summary>
     /// Safe launcher for all 6 dock item types.
-    /// Keeps arguments strictly separate, never runs user text as a shell command,
-    /// expands environment variables safely, and elevates ONLY if RunAsAdmin is ticked.
+    /// Logs result, Win32 error code, and elevation; shows quiet toasts for UAC cancel (1223) or errors.
     /// </summary>
-    public static void LaunchItem(DockItemModel item)
+    public static (bool Launched, bool Cancelled) LaunchItemWithStatus(DockItemModel item, bool suppressGenericToast = false)
     {
         try
         {
-            if (string.IsNullOrWhiteSpace(item.TargetPath)) return;
+            if (string.IsNullOrWhiteSpace(item.TargetPath)) return (false, false);
 
             string expanded = Environment.ExpandEnvironmentVariables(item.TargetPath.Trim());
             string? workDir = string.IsNullOrWhiteSpace(item.WorkingDirectory)
@@ -635,6 +694,7 @@ public sealed class RunningAppsService : IDisposable
 
             if (workDir is not null && !Directory.Exists(workDir)) workDir = null;
 
+            ProcessStartInfo psi;
             switch (item.ItemType)
             {
                 case DockItemType.Website:
@@ -642,87 +702,78 @@ public sealed class RunningAppsService : IDisposable
                         || uri.Scheme is not ("http" or "https"))
                     {
                         Logger.Warn($"Blocked launching non-http(s) website target '{expanded}'.");
-                        return;
+                        return (false, false);
                     }
-                    Process.Start(new ProcessStartInfo
-                    {
-                        FileName = uri.AbsoluteUri,
-                        UseShellExecute = true
-                    });
-                    return;
+                    psi = new ProcessStartInfo { FileName = uri.AbsoluteUri, UseShellExecute = true };
+                    break;
 
                 case DockItemType.StoreApp:
                     string appTarget = expanded.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)
                         ? expanded
                         : $"shell:AppsFolder\\{expanded}";
-                    Process.Start(new ProcessStartInfo
-                    {
-                        FileName = "explorer.exe",
-                        Arguments = appTarget,
-                        UseShellExecute = true
-                    });
-                    return;
+                    psi = new ProcessStartInfo { FileName = "explorer.exe", Arguments = appTarget, UseShellExecute = true };
+                    break;
 
                 case DockItemType.ShellTarget:
-                    if (expanded.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
-                    {
-                        Process.Start(new ProcessStartInfo
-                        {
-                            FileName = "explorer.exe",
-                            Arguments = expanded,
-                            UseShellExecute = true
-                        });
-                    }
-                    else
-                    {
-                        Process.Start(new ProcessStartInfo
-                        {
-                            FileName = expanded,
-                            UseShellExecute = true
-                        });
-                    }
-                    return;
+                    psi = expanded.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)
+                        ? new ProcessStartInfo { FileName = "explorer.exe", Arguments = expanded, UseShellExecute = true }
+                        : new ProcessStartInfo { FileName = expanded, UseShellExecute = true };
+                    break;
 
                 case DockItemType.Folder:
                 case DockItemType.File:
-                    Process.Start(new ProcessStartInfo
-                    {
-                        FileName = expanded,
-                        WorkingDirectory = workDir ?? string.Empty,
-                        UseShellExecute = true
-                    });
-                    return;
+                    psi = new ProcessStartInfo { FileName = expanded, WorkingDirectory = workDir ?? string.Empty, UseShellExecute = true };
+                    break;
 
                 default:
                     if (item.IsUwp || expanded.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
                     {
-                        Process.Start(new ProcessStartInfo
+                        psi = new ProcessStartInfo { FileName = "explorer.exe", Arguments = expanded, UseShellExecute = true };
+                    }
+                    else
+                    {
+                        psi = new ProcessStartInfo
                         {
-                            FileName = "explorer.exe",
-                            Arguments = expanded,
+                            FileName = expanded,
+                            Arguments = item.Arguments ?? string.Empty,
+                            WorkingDirectory = workDir ?? (File.Exists(expanded) ? Path.GetDirectoryName(expanded) ?? string.Empty : string.Empty),
                             UseShellExecute = true
-                        });
-                        return;
+                        };
+                        if (item.RunAsAdmin)
+                        {
+                            psi.Verb = "runas";
+                        }
                     }
-
-                    var psi = new ProcessStartInfo
-                    {
-                        FileName = expanded,
-                        Arguments = item.Arguments ?? string.Empty,
-                        WorkingDirectory = workDir ?? (File.Exists(expanded) ? Path.GetDirectoryName(expanded) ?? string.Empty : string.Empty),
-                        UseShellExecute = true
-                    };
-                    if (item.RunAsAdmin)
-                    {
-                        psi.Verb = "runas";
-                    }
-                    Process.Start(psi);
-                    return;
+                    break;
             }
+
+            using var started = Process.Start(psi);
+            Logger.Info($"Launch '{item.Name}' ({psi.FileName}): result=ok, win32Err=0, runAsAdmin={item.RunAsAdmin}, selfElevated={ElevationHelper.IsCurrentProcessElevated}");
+            return (true, false);
+        }
+        catch (Win32Exception wex)
+        {
+            Logger.Warn($"Launch '{item.Name}' ({item.TargetPath}): result=failed, win32Err={wex.NativeErrorCode}, elevated={item.RunAsAdmin}, message={wex.Message}");
+            if (wex.NativeErrorCode == 1223) // ERROR_CANCELLED (UAC declined)
+            {
+                SettingsService.ShowQuietToast("Cancelled");
+                return (false, true);
+            }
+
+            if (!suppressGenericToast)
+            {
+                SettingsService.ShowQuietToast($"Could not open {item.Name}: {wex.Message}");
+            }
+            return (false, false);
         }
         catch (Exception ex)
         {
-            Logger.Error($"Failed to launch '{item.Name}' ({item.TargetPath}).", ex);
+            Logger.Error($"Launch '{item.Name}' ({item.TargetPath}): result=failed, elevated={item.RunAsAdmin}", ex);
+            if (!suppressGenericToast)
+            {
+                SettingsService.ShowQuietToast($"Could not open {item.Name}: {ex.Message}");
+            }
+            return (false, false);
         }
     }
 
@@ -731,6 +782,14 @@ public sealed class RunningAppsService : IDisposable
         try
         {
             if (!NativeMethods.IsWindow(hwnd)) return;
+
+            var (targetElevated, integrity) = ElevationHelper.InspectWindowElevation(hwnd);
+            if (targetElevated && !ElevationHelper.IsCurrentProcessElevated)
+            {
+                Logger.Warn($"FocusWindow skipped (hwnd=0x{hwnd.ToInt64():X}, elevated=True, integrity={integrity}): UIPI blocks non-elevated SetForegroundWindow.");
+                SettingsService.ShowQuietToast("This app runs as administrator, so GlassDock can't control it.");
+                return;
+            }
 
             if (NativeMethods.IsIconic(hwnd))
             {
@@ -751,16 +810,21 @@ public sealed class RunningAppsService : IDisposable
             bool attachedTarget = targetThread != 0 && targetThread != currentThread
                                   && NativeMethods.AttachThreadInput(currentThread, targetThread, true);
 
+            bool fgResult;
+            int fgErr;
             try
             {
                 NativeMethods.BringWindowToTop(hwnd);
-                NativeMethods.SetForegroundWindow(hwnd);
+                fgResult = NativeMethods.SetForegroundWindow(hwnd);
+                fgErr = Marshal.GetLastWin32Error();
             }
             finally
             {
                 if (attachedTarget) NativeMethods.AttachThreadInput(currentThread, targetThread, false);
                 if (attachedFg) NativeMethods.AttachThreadInput(currentThread, fgThread, false);
             }
+
+            Logger.Info($"FocusWindow (hwnd=0x{hwnd.ToInt64():X}, elevated={targetElevated}, integrity={integrity}): result={fgResult}, win32Err={fgErr}");
         }
         catch (Exception ex)
         {

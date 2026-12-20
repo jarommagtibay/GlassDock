@@ -20,7 +20,9 @@ public sealed record AppWindowEntry(
     string ProcessName = "",
     int Width = 0,
     int Height = 0,
-    string PassedRules = "");
+    string PassedRules = "",
+    bool IsElevated = false,
+    string IntegrityLevel = "Unknown");
 
 public sealed class DockItemModel : INotifyPropertyChanged
 {
