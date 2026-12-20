@@ -72,18 +72,31 @@ public sealed class AppBarHelper : IDisposable
 
             NativeMethods.SHAppBarMessage(NativeMethods.ABM_QUERYPOS, ref abd);
 
-            // Re-enforce exact requested thickness after Windows adjusts for other AppBars
+            // Account for any hidden native taskbar AppBar reservation so maximized windows
+            // stop right above the floating dock without double-stacking a 48px dead gap.
             switch (position)
             {
                 case DockPosition.Left:
-                    abd.rc.Right = abd.rc.Left + reservedThicknessPx;
+                {
+                    int alreadyReserved = Math.Max(0, abd.rc.Left - monitorBoundsPx.Left);
+                    int delta = Math.Max(0, reservedThicknessPx - alreadyReserved);
+                    abd.rc.Right = abd.rc.Left + delta;
                     break;
+                }
                 case DockPosition.Right:
-                    abd.rc.Left = abd.rc.Right - reservedThicknessPx;
+                {
+                    int alreadyReserved = Math.Max(0, monitorBoundsPx.Right - abd.rc.Right);
+                    int delta = Math.Max(0, reservedThicknessPx - alreadyReserved);
+                    abd.rc.Left = abd.rc.Right - delta;
                     break;
+                }
                 default:
-                    abd.rc.Top = abd.rc.Bottom - reservedThicknessPx;
+                {
+                    int alreadyReserved = Math.Max(0, monitorBoundsPx.Bottom - abd.rc.Bottom);
+                    int delta = Math.Max(0, reservedThicknessPx - alreadyReserved);
+                    abd.rc.Top = abd.rc.Bottom - delta;
                     break;
+                }
             }
 
             NativeMethods.SHAppBarMessage(NativeMethods.ABM_SETPOS, ref abd);
