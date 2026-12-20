@@ -23,8 +23,9 @@ AppMutex=Local\GlassDock.SingleInstance.v1
 CloseApplications=no
 
 [Tasks]
+Name: replacetaskbar; Description: "Replace the Windows taskbar"
+Name: startup; Description: "Start GlassDock with Windows"
 Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
-Name: startup; Description: "Start GlassDock when I sign in"; Flags: unchecked
 
 [Files]
 Source: "..\artifacts\1.0.0\publish\GlassDock.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -37,7 +38,8 @@ Name: "{userdesktop}\GlassDock"; Filename: "{app}\GlassDock.exe"; Tasks: desktop
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "GlassDock"; ValueData: """{app}\GlassDock.exe"""; Tasks: startup
 
 [Run]
-Filename: "{app}\GlassDock.exe"; Description: "Open GlassDock"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\GlassDock.exe"; Description: "Open GlassDock"; Tasks: replacetaskbar; Flags: postinstall nowait skipifsilent
+Filename: "{app}\GlassDock.exe"; Parameters: "--no-replace-taskbar"; Description: "Open GlassDock"; Tasks: not replacetaskbar; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
 Filename: "{app}\GlassDock.exe"; Parameters: "--restore-taskbar"; Flags: runhidden waituntilterminated skipifdoesntexist
@@ -47,7 +49,7 @@ function InitializeUninstall(): Boolean;
 begin
   Result := not CheckForMutexes('Local\GlassDock.SingleInstance.v1');
   if not Result then
-    SuppressibleMsgBox('Exit GlassDock from its tray menu first.', mbInformation, MB_OK, IDOK);
+    SuppressibleMsgBox('Exit GlassDock from its tray menu first ("Restore Windows taskbar and exit").', mbInformation, MB_OK, IDOK);
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
@@ -55,7 +57,6 @@ var
   Entry: String;
 begin
   if (Step = usUninstall) and
-     RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'GlassDock', Entry) and
-     (CompareText(Entry, '"' + ExpandConstant('{app}\GlassDock.exe') + '"') = 0) then
+     RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'GlassDock', Entry) then
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'GlassDock');
 end;

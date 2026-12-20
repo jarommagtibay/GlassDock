@@ -23,20 +23,15 @@ foreach (var (input, expected) in new[] { ("-2^2",-4d), ("2^-2",0.25), ("2^3^2",
     Check(SimpleMathEvaluator.TryEvaluate(input, out var result) && result == expected, input);
 foreach (var bad in new[] { "1/0", "1+", new string('-', 100000)+"1", new string('(', 10000) })
     Check(!SimpleMathEvaluator.TryEvaluate(bad, out _), "Invalid or excessive expression");
-// Alternating vertical and horizontal strokes over a constant red field.
-var stripes = new byte[64 * 48 * 4];
-for (int i = 0; i < stripes.Length / 4; i++)
-{
-    stripes[i * 4] = (byte)((i % 4 < 2) ? 255 : 0);
-    stripes[i * 4 + 1] = (byte)((i / 64 % 4 < 2) ? 255 : 0);
-    stripes[i * 4 + 2] = 91;
-}
-DesktopBackdropCaptureService.Diffuse(stripes, new byte[stripes.Length], 64, 48, 5, 4);
-Check(Enumerable.Range(0, 64 * 48).All(i => stripes[4*i+2] == 91 && stripes[4*i+3] == 255),
-    "Blur preserves solid colors at edges and sets opaque alpha");
-Check(Enumerable.Range(0, 64 * 48).Where(i => i % 64 is >= 15 and < 49 && i / 64 is >= 12 and < 36)
-    .All(i => Math.Abs(stripes[4*i] - 128) <= 2 && Math.Abs(stripes[4*i+1] - 128) <= 2),
-    "Backdrop suppresses sharp strokes on both axes");
+// Padded +40px native-resolution capture rect clamping & UV sub-rect mapping
+var monitor = new NativeMethods.RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1080 };
+var pill = new NativeMethods.RECT { Left = 660, Top = 988, Right = 1260, Bottom = 1068 };
+var (padded, uvOff, uvScale) = DesktopBackdropCaptureService.ComputePaddedCaptureRect(pill, monitor, 40);
+Check(padded.Left == 620 && padded.Top == 948 && padded.Right == 1300 && padded.Bottom == 1080,
+    "Padded capture adds 40px around pill and clamps bottom to monitor edge");
+Check(Math.Abs(uvOff.X - (40.0 / 680.0)) < 0.001 && Math.Abs(uvScale.Width - (600.0 / 680.0)) < 0.001 &&
+      Math.Abs(uvOff.Y - (40.0 / 132.0)) < 0.001 && Math.Abs(uvScale.Height - (80.0 / 132.0)) < 0.001,
+    "Pill UV offset and scale map accurately inside padded backdrop texture");
 Check(Path.IsPathFullyQualified(NativeMethods.DownloadsPath), "Windows Downloads folder resolves");
 var downloads = Directory.CreateTempSubdirectory("GlassDockDownloads-");
 try
@@ -114,36 +109,45 @@ var thread = new Thread(() =>
         foreach (bool dark in new[] { false, true })
         foreach (double strength in new[] { 0.5, 1.5 })
         {
-            var appearance = new AppearanceConfig { TintStrength = strength, GlassStyle = GlassStyleMode.Solid };
-            var solid = ThemeService.BuildPalette(appearance, dark ? Colors.White : Colors.Black, dark, forceHighContrast: false);
-            Check(solid.UseReducedTransparency && solid.GlassTintBrush is LinearGradientBrush fill &&
-                fill.GradientStops.All(stop => stop.Color.A == 255), $"Opaque solid, dark={dark}, tint={strength}");
-            appearance.GlassStyle = GlassStyleMode.Clear;
+            var appearance = new AppearanceConfig { TintStrength = strength, GlassStyle = GlassStyleMode.LiquidGlass };
+            var fallback = ThemeService.BuildPalette(appearance, dark ? Colors.White : Colors.Black, dark, forceQuality: GlassQuality.Low, forceHighContrast: false);
+            Check(fallback.UseReducedTransparency && fallback.GlassTintBrush is LinearGradientBrush fill &&
+                fill.GradientStops.All(stop => stop.Color.A > 0), $"Clear tinted fallback, dark={dark}, tint={strength}");
             var contrast = ThemeService.BuildPalette(appearance, forceDarkMode: dark, forceHighContrast: true);
             Check(contrast.IsHighContrast && contrast.UseReducedTransparency && contrast.GlassEffectLayerOpacity == 0,
                 $"High contrast skips glass, dark={dark}, tint={strength}");
         }
 
-        var frame = new WriteableBitmap(1920, 384, 96, 96, PixelFormats.Bgr32, null);
+        var frame = new WriteableBitmap(680, 148, 96, 96, PixelFormats.Bgr32, null);
+        var frostedHost = (Grid)panel.Template.FindName("PART_FrostedLayers", panel);
         for (int i = 0; i < 100; i++)
         {
-            double blur = i % 2 == 0 ? 0.25 : 1.5;
             bool dark = i % 3 == 0;
-            foreach (double bend in new[] { 1.25, 0.0 })
+            var cfg = new AppearanceConfig
             {
-                if (!panel.EnableLiquidGlass(blur, bend, dark, 1.0)) throw new Exception("Enable glass");
-                panel.UpdateLiquidBackdrop(frame, dark ? Colors.White : Colors.Black, dark, blur, 1.0);
-                panel.Measure(bounds);
-                panel.Arrange(new Rect(initial));
-                if (panel.DesiredSize != initial || image.Effect is not LiquidGlassShaderEffect effect ||
-                    effect.RefractionStrength != bend || image.Source != frame) throw new Exception("Glass transition");
-            }
+                LiquidClarity = i % 2 == 0 ? 0.5 : 2.0,
+                LiquidRefraction = 1.15,
+                LiquidEdgeThickness = 0.45,
+                LiquidTint = 0.09,
+                LiquidHighlight = 1.0
+            };
+            var backdropFrame = new LiquidBackdropFrame(frame, dark ? Colors.White : Colors.Black,
+                new Point(40.0 / 680.0, 40.0 / 148.0), new Size(600.0 / 680.0, 68.0 / 148.0), new Size(680, 148));
+            if (!panel.EnableLiquidGlass(cfg, dark)) throw new Exception("Enable Liquid Glass");
+            panel.UpdateLiquidBackdrop(backdropFrame, cfg, dark);
+            panel.Measure(bounds);
+            panel.Arrange(new Rect(initial));
+            if (panel.DesiredSize != initial || image.Effect is not LiquidGlassShaderEffect effect ||
+                effect.RefractionStrength != cfg.LiquidRefraction || image.Source != frame ||
+                frostedHost.Visibility != Visibility.Collapsed) throw new Exception("Liquid Glass active state mismatch");
+
             panel.DisableLiquidGlass();
             panel.Measure(bounds);
             if (panel.DesiredSize != initial || image.Source != null || image.Effect != null ||
-                host.Visibility != Visibility.Collapsed) throw new Exception("Solid transition");
+                host.Visibility != Visibility.Collapsed || frostedHost.Visibility != Visibility.Visible)
+                throw new Exception("Fallback transition mismatch");
         }
-        Check(true, "100 Clear/Frosted/Solid cycles preserve layout and release backdrop");
+        Check(true, "100 Liquid Glass/fallback cycles hide frosted layers, preserve layout, and release backdrop");
     }
     catch (Exception ex) { layoutFailure = ex; }
 });
@@ -158,13 +162,24 @@ try
     using (var service = new SettingsService(dir.FullName))
     {
         var live = await service.LoadAsync();
-        Check(!live.Behavior.HideWindowsTaskbar && !live.Behavior.LaunchAtStartup, "Safe defaults");
-        foreach (var version in new[] { 1, 2 })
+        Check(live.Behavior.HideWindowsTaskbar && live.Behavior.ReserveScreenSpace &&
+            live.Behavior.LaunchAtStartup && live.Behavior.ShowAllRunningApps &&
+            live.Appearance.ShowInScreenshots &&
+            live.EnabledWidgets.Contains("clock") && live.EnabledWidgets.Contains("quicksettings"),
+            "Taskbar replacement first-run defaults");
+        foreach (var version in new[] { 1, 2, 3 })
         {
-            var json = $$"""{"SchemaVersion":{{version}},"PinnedApps":[{"TargetPath":"one.exe"},{"TargetPath":"one.exe","Arguments":"two"}]}""";
+            var json = $$"""{"SchemaVersion":{{version}},"Appearance":{"GlassStyle":"Frosted","GlassQuality":"Low","ReducedTransparency":true},"PinnedApps":[{"TargetPath":"one.exe"},{"TargetPath":"one.exe","Arguments":"two"}]}""";
             Check(await service.RestoreSnapshotAsync(json) && live.PinnedApps.Count == 2 &&
-                live.PinnedApps.All(p => p.Source == "user") && live.SchemaVersion == 3, $"Live v{version} migration");
+                live.PinnedApps.All(p => p.Source == "user") && live.SchemaVersion == 4 &&
+                live.Appearance.GlassStyle == GlassStyleMode.LiquidGlass && !live.Appearance.ReducedTransparency,
+                $"Live v{version} Frosted migration to v4 LiquidGlass");
         }
+        var solidJson = """{"SchemaVersion":3,"Appearance":{"GlassStyle":"Solid"},"PinnedApps":[]}""";
+        Check(await service.RestoreSnapshotAsync(solidJson) && live.SchemaVersion == 4 &&
+            live.Appearance.GlassStyle == GlassStyleMode.LiquidGlass, "Legacy Solid migrates to LiquidGlass");
+        var restoreTwoPins = """{"SchemaVersion":3,"PinnedApps":[{"TargetPath":"one.exe"},{"TargetPath":"one.exe","Arguments":"two"}]}""";
+        Check(await service.RestoreSnapshotAsync(restoreTwoPins), "Restore two pins before reset test");
         var before = service.SerializeSnapshot();
         foreach (var invalid in new[] { "{}", "null", "{", """{"SchemaVersion":99,"PinnedApps":[]}""", """{"PinnedApps":[null]}""" })
             Check(!await service.RestoreSnapshotAsync(invalid) && before == service.SerializeSnapshot(), "Import rejection");

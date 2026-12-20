@@ -79,8 +79,9 @@ public partial class App : Application
         }
 
         RegisterExceptionHandlers();
-        TaskbarHelper.RestoreAllTaskbars();
-        if (e.Args.Contains("--restore-taskbar")) { Shutdown(); return; }
+        bool forceRestore = e.Args.Contains("--restore-taskbar");
+        TaskbarHelper.RestoreAllTaskbars(force: forceRestore);
+        if (forceRestore) { Shutdown(); return; }
 
         try
         {
@@ -125,6 +126,21 @@ public partial class App : Application
             _configService = new ConfigService();
             _settingsService = new SettingsService();
             _config = await _settingsService.LoadAsync();
+
+            if (_settingsService.IsFirstRun)
+            {
+                if (e.Args.Contains("--no-replace-taskbar"))
+                {
+                    _config.Behavior.HideWindowsTaskbar = false;
+                    _config.Behavior.ReserveScreenSpace = false;
+                    await _settingsService.SaveImmediateAsync();
+                }
+
+                if (_config.Behavior.LaunchAtStartup && !e.Args.Contains("--no-startup"))
+                {
+                    StartupService.SetEnabled(true);
+                }
+            }
 
             _themeService = new ThemeService(_config.Appearance);
             _iconCacheService = new IconCacheService();

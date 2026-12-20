@@ -198,10 +198,110 @@
                 </ContextMenu>
             </controls:GlassPanel.ContextMenu>
 
-            <!-- Dock content: Pinned Apps | (Running Apps) | Separator | Widgets | System Stacks -->
+            <!-- Dock content: Start | (Search/TaskView) | Pinned Apps | (Running Apps) | Separator | Widgets | System Stacks | (Notif) | Show Desktop -->
             <StackPanel x:Name="DockContentPanel"
                         Orientation="{Binding DockOrientation, RelativeSource={RelativeSource AncestorType=Window}}"
                         VerticalAlignment="Center">
+
+                <!-- Fixed first item: Start button (clean 4-tile Windows glass icon) -->
+                <Grid x:Name="StartButtonSlot"
+                      Margin="{Binding IconSlotMargin, RelativeSource={RelativeSource AncestorType=Window}}"
+                      Background="Transparent"
+                      Cursor="Hand"
+                      Focusable="True"
+                      AutomationProperties.Name="Start"
+                      ToolTipService.IsEnabled="{Binding ShowLabels, RelativeSource={RelativeSource AncestorType=Window}}"
+                      ToolTipService.InitialShowDelay="350"
+                      Loaded="OnShellButtonLoaded"
+                      Unloaded="OnShellButtonUnloaded"
+                      MouseLeftButtonUp="OnStartButtonClick"
+                      KeyDown="OnStartButtonKeyDown">
+                    <Grid.ToolTip>
+                        <ToolTip Style="{StaticResource GlassToolTipStyle}" Placement="Custom" Content="Start" />
+                    </Grid.ToolTip>
+                    <Grid x:Name="IconVisualHost"
+                          Width="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                          Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Top"
+                          Margin="0,0,0,8"
+                          RenderTransformOrigin="0.5,1.0">
+                        <Border CornerRadius="{StaticResource RadiusIconPlate}"
+                                Background="{DynamicResource IconPlateFillBrush}"
+                                BorderBrush="{DynamicResource IconPlateBorderBrush}"
+                                BorderThickness="1" />
+                        <UniformGrid Rows="2" Columns="2" Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Border Margin="1.2" CornerRadius="1.5" Background="{DynamicResource AccentBrush}" />
+                            <Border Margin="1.2" CornerRadius="1.5" Background="{DynamicResource AccentBrush}" Opacity="0.88" />
+                            <Border Margin="1.2" CornerRadius="1.5" Background="{DynamicResource AccentBrush}" Opacity="0.88" />
+                            <Border Margin="1.2" CornerRadius="1.5" Background="{DynamicResource AccentBrush}" Opacity="0.76" />
+                        </UniformGrid>
+                    </Grid>
+                </Grid>
+
+                <!-- Optional Search button (Win+S, default off) -->
+                <Grid x:Name="SearchButtonSlot"
+                      Visibility="Collapsed"
+                      Margin="{Binding IconSlotMargin, RelativeSource={RelativeSource AncestorType=Window}}"
+                      Background="Transparent"
+                      Cursor="Hand"
+                      Focusable="True"
+                      AutomationProperties.Name="Search"
+                      ToolTipService.IsEnabled="{Binding ShowLabels, RelativeSource={RelativeSource AncestorType=Window}}"
+                      ToolTipService.InitialShowDelay="350"
+                      Loaded="OnShellButtonLoaded"
+                      Unloaded="OnShellButtonUnloaded"
+                      MouseLeftButtonUp="OnSearchButtonClick">
+                    <Grid.ToolTip>
+                        <ToolTip Style="{StaticResource GlassToolTipStyle}" Placement="Custom" Content="Search" />
+                    </Grid.ToolTip>
+                    <Grid x:Name="IconVisualHostSearch"
+                          Width="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                          Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Top"
+                          Margin="0,0,0,8"
+                          RenderTransformOrigin="0.5,1.0">
+                        <Border CornerRadius="{StaticResource RadiusIconPlate}"
+                                Background="{DynamicResource IconPlateFillBrush}"
+                                BorderBrush="{DynamicResource IconPlateBorderBrush}"
+                                BorderThickness="1" />
+                        <TextBlock Text="&#xE721;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="20"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Grid>
+                </Grid>
+
+                <!-- Optional Task View button (Win+Tab, default off) -->
+                <Grid x:Name="TaskViewButtonSlot"
+                      Visibility="Collapsed"
+                      Margin="{Binding IconSlotMargin, RelativeSource={RelativeSource AncestorType=Window}}"
+                      Background="Transparent"
+                      Cursor="Hand"
+                      Focusable="True"
+                      AutomationProperties.Name="Task View"
+                      ToolTipService.IsEnabled="{Binding ShowLabels, RelativeSource={RelativeSource AncestorType=Window}}"
+                      ToolTipService.InitialShowDelay="350"
+                      Loaded="OnShellButtonLoaded"
+                      Unloaded="OnShellButtonUnloaded"
+                      MouseLeftButtonUp="OnTaskViewButtonClick">
+                    <Grid.ToolTip>
+                        <ToolTip Style="{StaticResource GlassToolTipStyle}" Placement="Custom" Content="Task View" />
+                    </Grid.ToolTip>
+                    <Grid x:Name="IconVisualHostTaskView"
+                          Width="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                          Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Top"
+                          Margin="0,0,0,8"
+                          RenderTransformOrigin="0.5,1.0">
+                        <Border CornerRadius="{StaticResource RadiusIconPlate}"
+                                Background="{DynamicResource IconPlateFillBrush}"
+                                BorderBrush="{DynamicResource IconPlateBorderBrush}"
+                                BorderThickness="1" />
+                        <TextBlock Text="&#xE7C4;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="20"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Grid>
+                </Grid>
 
                 <!-- Pinned Items (always remain in user order) -->
                 <ItemsControl x:Name="PinnedAppsItemsControl"
@@ -265,6 +365,70 @@
                         </ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
                 </ItemsControl>
+
+                <!-- Optional Notification Center button (Win+N, default off) -->
+                <Grid x:Name="NotificationCenterSlot"
+                      Visibility="Collapsed"
+                      Margin="{Binding IconSlotMargin, RelativeSource={RelativeSource AncestorType=Window}}"
+                      Background="Transparent"
+                      Cursor="Hand"
+                      Focusable="True"
+                      AutomationProperties.Name="Notification Center"
+                      ToolTipService.IsEnabled="{Binding ShowLabels, RelativeSource={RelativeSource AncestorType=Window}}"
+                      ToolTipService.InitialShowDelay="350"
+                      Loaded="OnShellButtonLoaded"
+                      Unloaded="OnShellButtonUnloaded"
+                      MouseLeftButtonUp="OnNotificationCenterClick">
+                    <Grid.ToolTip>
+                        <ToolTip Style="{StaticResource GlassToolTipStyle}" Placement="Custom" Content="Notification Center" />
+                    </Grid.ToolTip>
+                    <Grid x:Name="IconVisualHostNotif"
+                          Width="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                          Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Top"
+                          Margin="0,0,0,8"
+                          RenderTransformOrigin="0.5,1.0">
+                        <Border CornerRadius="{StaticResource RadiusIconPlate}"
+                                Background="{DynamicResource IconPlateFillBrush}"
+                                BorderBrush="{DynamicResource IconPlateBorderBrush}"
+                                BorderThickness="1" />
+                        <TextBlock Text="&#xEA8F;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="19"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Grid>
+                </Grid>
+
+                <!-- Fixed far-right item: Show Desktop (Win+D) -->
+                <Grid x:Name="ShowDesktopSlot"
+                      Margin="{Binding IconSlotMargin, RelativeSource={RelativeSource AncestorType=Window}}"
+                      Background="Transparent"
+                      Cursor="Hand"
+                      Focusable="True"
+                      AutomationProperties.Name="Show Desktop"
+                      ToolTipService.IsEnabled="{Binding ShowLabels, RelativeSource={RelativeSource AncestorType=Window}}"
+                      ToolTipService.InitialShowDelay="350"
+                      Loaded="OnShellButtonLoaded"
+                      Unloaded="OnShellButtonUnloaded"
+                      MouseLeftButtonUp="OnShowDesktopClick"
+                      KeyDown="OnShowDesktopKeyDown">
+                    <Grid.ToolTip>
+                        <ToolTip Style="{StaticResource GlassToolTipStyle}" Placement="Custom" Content="Show Desktop" />
+                    </Grid.ToolTip>
+                    <Grid x:Name="IconVisualHostDesktop"
+                          Width="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                          Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=Window}}"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Top"
+                          Margin="0,0,0,8"
+                          RenderTransformOrigin="0.5,1.0">
+                        <Border CornerRadius="{StaticResource RadiusIconPlate}"
+                                Background="{DynamicResource IconPlateFillBrush}"
+                                BorderBrush="{DynamicResource IconPlateBorderBrush}"
+                                BorderThickness="1" />
+                        <TextBlock Text="&#xE7F4;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="19"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Grid>
+                </Grid>
             </StackPanel>
         </controls:GlassPanel>
     </Grid>

@@ -37,7 +37,7 @@ internal static class AboutPageBuilder
 
         var sub = new TextBlock
         {
-            Text = $"C# 12 · .NET 10 WPF · Config schema v{Models.DockConfig.CurrentSchemaVersion}\nConfig stored at {host.SettingsService.ConfigFilePath}",
+            Text = $"C# 12 · .NET 10 WPF · Config schema v{Models.DockConfig.CurrentSchemaVersion}\nConfig stored at {host.SettingsService.ConfigFilePath}\n\nNote: System tray icons from third-party apps are not hosted in GlassDock in this phase.",
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 4, 0, 10)
         };

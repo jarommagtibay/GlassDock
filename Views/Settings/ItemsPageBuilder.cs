@@ -39,6 +39,7 @@ internal static class ItemsPageBuilder
             };
             welcome.SetResourceReference(Border.BackgroundProperty, "AccentSubtleBrush");
 
+            var wStack = new StackPanel();
             var wGrid = new Grid();
             wGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             wGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -69,7 +70,28 @@ internal static class ItemsPageBuilder
             Grid.SetColumn(dismissBtn, 1);
             wGrid.Children.Add(wText);
             wGrid.Children.Add(dismissBtn);
-            welcome.Child = wGrid;
+
+            var beh = host.SettingsService.Current.Behavior;
+            var replaceToggle = new CheckBox
+            {
+                Content = "Replace Windows taskbar",
+                IsChecked = beh.HideWindowsTaskbar && beh.ReserveScreenSpace,
+                Margin = new Thickness(0, 8, 0, 0)
+            };
+            replaceToggle.SetResourceReference(FrameworkElement.StyleProperty, "GlassToggleSwitchStyle");
+            replaceToggle.Click += (_, _) =>
+            {
+                bool on = replaceToggle.IsChecked == true;
+                beh.HideWindowsTaskbar = on;
+                beh.ReserveScreenSpace = on;
+                if (on) beh.AutoHide = false;
+                host.NotifyDockLive("Dock", saveNow: true);
+                host.InvalidateTab("Dock");
+            };
+
+            wStack.Children.Add(wGrid);
+            wStack.Children.Add(replaceToggle);
+            welcome.Child = wStack;
             Grid.SetRow(welcome, 0);
             root.Children.Add(welcome);
         }

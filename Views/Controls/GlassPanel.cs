@@ -4,20 +4,23 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using GlassDock.Core;
+using GlassDock.Models;
 
 namespace GlassDock.Views.Controls;
 
 /// <summary>
-/// Reusable "Liquid Glass" surface container used across the dock, widget popups,
+/// Reusable Apple Liquid Glass surface container used across the dock, widget popups,
 /// tooltips, Quick Launcher, Settings window, and StyleGallery.
-/// - Tier A (Frosted): 8-layer glass + refractive double lens rim (dark outer edge + luminous inner lens line)
-///   + cursor-reactive specular highlight arc (spring-eased, max 6px shift, 0% CPU when idle).
-/// - Tier B (Clear / Liquid Glass): Optional real-time refracted backdrop layer powered by
-///   LiquidGlassShaderEffect (ps_3_0 SDF edge refraction, chromatic aberration, 300ms adaptive tint).
+/// - When Liquid Glass is active: hides frosted layers (tint gradient, noise, saturation lift,
+///   top sheen) and renders only the live refracted ps_3_0 backdrop, thin specular edge,
+///   cursor-reactive highlight arc (max 6px shift, 0% idle CPU), and dual shadows.
+/// - On automatic fallback (shader/capture failure, Battery Saver, Windows transparency off):
+///   reveals a clean clear tinted fallback glass fill.
 /// </summary>
 [TemplatePart(Name = PartShadowClipHost, Type = typeof(Grid))]
 [TemplatePart(Name = PartSurfaceHost, Type = typeof(Grid))]
 [TemplatePart(Name = PartContentClipHost, Type = typeof(Grid))]
+[TemplatePart(Name = PartFrostedLayers, Type = typeof(Grid))]
 [TemplatePart(Name = PartLiquidClipHost, Type = typeof(Grid))]
 [TemplatePart(Name = PartLiquidBackdropImage, Type = typeof(Image))]
 [TemplatePart(Name = PartTintLayer, Type = typeof(Border))]
@@ -28,6 +31,7 @@ public sealed class GlassPanel : ContentControl
     private const string PartShadowClipHost = "PART_ShadowClipHost";
     private const string PartSurfaceHost = "PART_SurfaceHost";
     private const string PartContentClipHost = "PART_ContentClipHost";
+    private const string PartFrostedLayers = "PART_FrostedLayers";
     private const string PartLiquidClipHost = "PART_LiquidClipHost";
     private const string PartLiquidBackdropImage = "PART_LiquidBackdropImage";
     private const string PartTintLayer = "PART_TintLayer";
@@ -39,6 +43,7 @@ public sealed class GlassPanel : ContentControl
     private Grid? _shadowClipHost;
     private Grid? _surfaceHost;
     private Grid? _contentClipHost;
+    private Grid? _frostedLayers;
     private Grid? _liquidClipHost;
     private Image? _liquidBackdropImage;
     private Border? _tintLayer;
@@ -46,7 +51,7 @@ public sealed class GlassPanel : ContentControl
     private Border? _specularArc;
     private TranslateTransform? _specularTranslate;
 
-    // Tier B shader state (null in Tier A -> zero GPU shader cost)
+    // Liquid Glass shader state
     private LiquidGlassShaderEffect? _liquidEffect;
     private Color _lastShaderTint;
     private bool _liquidGlassActive;
@@ -122,6 +127,13 @@ public sealed class GlassPanel : ContentControl
             typeof(GlassPanel),
             new PropertyMetadata(0.35));
 
+    public static readonly DependencyProperty AutoCaptureOnLoadedProperty =
+        DependencyProperty.Register(
+            nameof(AutoCaptureOnLoaded),
+            typeof(bool),
+            typeof(GlassPanel),
+            new PropertyMetadata(false));
+
     public CornerRadius CornerRadius
     {
         get => (CornerRadius)GetValue(CornerRadiusProperty);
@@ -164,6 +176,12 @@ public sealed class GlassPanel : ContentControl
         set => SetValue(BackdropImageOpacityProperty, value);
     }
 
+    public bool AutoCaptureOnLoaded
+    {
+        get => (bool)GetValue(AutoCaptureOnLoadedProperty);
+        set => SetValue(AutoCaptureOnLoadedProperty, value);
+    }
+
     public bool IsLiquidGlassActive => _liquidGlassActive;
 
     public GlassPanel()
@@ -176,7 +194,57 @@ public sealed class GlassPanel : ContentControl
             UpdateClips();
             SyncLiquidShaderGeometry();
         };
-        Unloaded += (_, _) => DetachSpecularLoop();
+        Loaded += OnPanelLoaded;
+        Unloaded += (_, _) =>
+        {
+            DetachSpecularLoop();
+            if (AutoCaptureOnLoaded) DisableLiquidGlass();
+        };
+    }
+
+    private void OnPanelLoaded(object sender, RoutedEventArgs e)
+    {
+        if (!AutoCaptureOnLoaded) return;
+        var appCfg = (Application.Current as App)?.SettingsService?.Current.Appearance ?? new AppearanceConfig();
+        if (GlassWindowHelper.GetAutomaticFallbackReason(appCfg) is not null) return;
+
+        Dispatcher.BeginInvoke(() =>
+        {
+            try
+            {
+                if (!IsVisible || ActualWidth < 6 || ActualHeight < 6) return;
+                var dpi = VisualTreeHelper.GetDpi(this);
+                double dpiX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+                double dpiY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+
+                Point pt = PointToScreen(new Point(0, 0));
+                int w = (int)Math.Round(ActualWidth * dpiX);
+                int h = (int)Math.Round(ActualHeight * dpiY);
+                var rect = new NativeMethods.RECT
+                {
+                    Left = (int)Math.Round(pt.X),
+                    Top = (int)Math.Round(pt.Y),
+                    Right = (int)Math.Round(pt.X) + w,
+                    Bottom = (int)Math.Round(pt.Y) + h
+                };
+
+                var ownerWin = Window.GetWindow(this);
+                var snap = DesktopBackdropCaptureService.CaptureSingleSnapshot(ownerWin, rect, dpiX, dpiY);
+                if (snap.HasValue)
+                {
+                    var appCfg = (Application.Current as App)?.SettingsService?.Current.Appearance ?? new AppearanceConfig();
+                    bool isDark = ThemeService.BuildPalette(appCfg).IsDarkMode;
+                    if (EnableLiquidGlass(appCfg, isDark))
+                    {
+                        UpdateLiquidBackdrop(snap.Value, appCfg, isDark);
+                    }
+                }
+            }
+            catch
+            {
+                // Transient tooltip capture is strictly best-effort.
+            }
+        }, System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
     public override void OnApplyTemplate()
@@ -185,6 +253,7 @@ public sealed class GlassPanel : ContentControl
         _shadowClipHost = GetTemplateChild(PartShadowClipHost) as Grid;
         _surfaceHost = GetTemplateChild(PartSurfaceHost) as Grid;
         _contentClipHost = GetTemplateChild(PartContentClipHost) as Grid;
+        _frostedLayers = GetTemplateChild(PartFrostedLayers) as Grid;
         _liquidClipHost = GetTemplateChild(PartLiquidClipHost) as Grid;
         _liquidBackdropImage = GetTemplateChild(PartLiquidBackdropImage) as Image;
         _tintLayer = GetTemplateChild(PartTintLayer) as Border;
@@ -206,19 +275,36 @@ public sealed class GlassPanel : ContentControl
         }
     }
 
-    #region Tier B Liquid Glass Refraction API
+    #region Liquid Glass Shader API
 
-    public bool EnableLiquidGlass(double blurStrength, double refractionStrength, bool isDarkMode, double tintStrength)
+    public bool EnableLiquidGlass(AppearanceConfig appearance, bool isDarkMode) =>
+        EnableLiquidGlass(
+            appearance.LiquidClarity,
+            appearance.LiquidRefraction,
+            appearance.LiquidEdgeThickness,
+            appearance.LiquidTint,
+            appearance.LiquidHighlight,
+            isDarkMode);
+
+    public bool EnableLiquidGlass(
+        double clarityPx,
+        double refractionStrength,
+        double edgeThickness,
+        double tintAmount,
+        double highlightStrength,
+        bool isDarkMode)
     {
         if (!LiquidGlassShaderEffect.IsSupported) return false;
 
         try
         {
             _liquidEffect ??= new LiquidGlassShaderEffect();
-            _liquidEffect.BlurRadius = Math.Clamp(blurStrength, 0.35, 1.5);
-            _liquidEffect.RefractionStrength = Math.Clamp(refractionStrength, 0.0, 1.5);
+            _liquidEffect.Clarity = Math.Clamp(clarityPx, 0.0, 3.0);
+            _liquidEffect.RefractionStrength = Math.Clamp(refractionStrength, 0.0, 2.0);
+            _liquidEffect.EdgeThickness = Math.Clamp(edgeThickness, 0.15, 0.75);
+            _liquidEffect.HighlightStrength = Math.Clamp(highlightStrength, 0.0, 2.0);
 
-            Color initialTint = ComputeAdaptiveShaderTint(null, isDarkMode, tintStrength);
+            Color initialTint = ComputeClearGlassTint(null, isDarkMode, tintAmount);
             _lastShaderTint = initialTint;
             _liquidEffect.BeginAnimation(LiquidGlassShaderEffect.TintColorProperty, null);
             _liquidEffect.TintColor = initialTint;
@@ -236,24 +322,50 @@ public sealed class GlassPanel : ContentControl
         }
     }
 
-    public void UpdateLiquidBackdrop(BitmapSource frame, Color averageBackdropColor, bool isDarkMode, double blurStrength, double tintStrength)
+    public void UpdateLiquidParams(AppearanceConfig appearance, bool isDarkMode, Color? avgBackdrop = null)
+    {
+        if (!_liquidGlassActive || _liquidEffect is null) return;
+
+        _liquidEffect.Clarity = Math.Clamp(appearance.LiquidClarity, 0.0, 3.0);
+        _liquidEffect.RefractionStrength = Math.Clamp(appearance.LiquidRefraction, 0.0, 2.0);
+        _liquidEffect.EdgeThickness = Math.Clamp(appearance.LiquidEdgeThickness, 0.15, 0.75);
+        _liquidEffect.HighlightStrength = Math.Clamp(appearance.LiquidHighlight, 0.0, 2.0);
+
+        Color tint = ComputeClearGlassTint(avgBackdrop, isDarkMode, appearance.LiquidTint);
+        _lastShaderTint = tint;
+        _liquidEffect.BeginAnimation(LiquidGlassShaderEffect.TintColorProperty, null);
+        _liquidEffect.TintColor = tint;
+        SyncLiquidShaderGeometry();
+    }
+
+    public void UpdateLiquidBackdrop(LiquidBackdropFrame frame, AppearanceConfig appearance, bool isDarkMode)
     {
         if (!_liquidGlassActive || _liquidEffect is null || _liquidBackdropImage is null) return;
 
-        if (!ReferenceEquals(_liquidBackdropImage.Source, frame))
+        if (!ReferenceEquals(_liquidBackdropImage.Source, frame.Bitmap))
         {
-            _liquidBackdropImage.Source = frame;
+            _liquidBackdropImage.Source = frame.Bitmap;
         }
 
-        _liquidEffect.BlurRadius = Math.Clamp(blurStrength, 0.35, 1.5);
+        _liquidEffect.Clarity = Math.Clamp(appearance.LiquidClarity, 0.0, 3.0);
+        _liquidEffect.RefractionStrength = Math.Clamp(appearance.LiquidRefraction, 0.0, 2.0);
+        _liquidEffect.EdgeThickness = Math.Clamp(appearance.LiquidEdgeThickness, 0.15, 0.75);
+        _liquidEffect.HighlightStrength = Math.Clamp(appearance.LiquidHighlight, 0.0, 2.0);
+        _liquidEffect.PillUvOffset = frame.PillUvOffset;
+        _liquidEffect.PillUvScale = frame.PillUvScale;
+        _liquidEffect.TextureSize = frame.TextureDipSize;
 
-        Color nextTint = ComputeAdaptiveShaderTint(averageBackdropColor, isDarkMode, tintStrength);
-        if (ColorDiff(nextTint, _lastShaderTint) >= 14)
+        Color nextTint = ComputeClearGlassTint(
+            appearance.WallpaperAdaptiveTint ? frame.AverageColor : null,
+            isDarkMode,
+            appearance.LiquidTint);
+
+        if (ColorDiff(nextTint, _lastShaderTint) >= 8)
         {
             _lastShaderTint = nextTint;
             if (GlassWindowHelper.AreAnimationsEnabled())
             {
-                var anim = new ColorAnimation(nextTint, TimeSpan.FromMilliseconds(300))
+                var anim = new ColorAnimation(nextTint, TimeSpan.FromMilliseconds(260))
                 {
                     EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
                 };
@@ -282,9 +394,10 @@ public sealed class GlassPanel : ContentControl
             _liquidClipHost.Visibility = Visibility.Collapsed;
         }
 
-        if (_tintLayer is not null)
+        // Reveal simple clear tinted fallback layers when Liquid Glass is disabled
+        if (_frostedLayers is not null)
         {
-            _tintLayer.Opacity = 1.0;
+            _frostedLayers.Visibility = Visibility.Visible;
         }
     }
 
@@ -300,10 +413,10 @@ public sealed class GlassPanel : ContentControl
             _liquidClipHost.Visibility = Visibility.Visible;
         }
 
-        // Let the shader's refracted + adaptively-tinted lens shine cleanly through
-        if (_tintLayer is not null)
+        // Part 2C: HIDE frosted layers completely when Liquid Glass is active (shader owns the look)
+        if (_frostedLayers is not null)
         {
-            _tintLayer.Opacity = 0.24;
+            _frostedLayers.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -316,33 +429,22 @@ public sealed class GlassPanel : ContentControl
         _liquidEffect.CornerRadius = CornerRadius.TopLeft;
     }
 
-    private static Color ComputeAdaptiveShaderTint(Color? avgBehind, bool isDarkMode, double tintStrength)
+    /// <summary>
+    /// Computes the subtle 6-12% clear glass tint:
+    /// white-ish on dark backgrounds, dark-ish on light backgrounds.
+    /// </summary>
+    private static Color ComputeClearGlassTint(Color? avgBehind, bool isDarkMode, double tintAmount)
     {
-        double strength = Math.Clamp(tintStrength, 0.5, 1.5);
-        Color baseTint = isDarkMode
-            ? Color.FromArgb((byte)Math.Clamp(Math.Round(0x42 * strength), 0x24, 0x9E), 0x16, 0x18, 0x22)
-            : Color.FromArgb((byte)Math.Clamp(Math.Round(0x36 * strength), 0x1E, 0x8E), 0xF8, 0xFA, 0xFF);
+        byte alpha = (byte)Math.Clamp(Math.Round(Math.Clamp(tintAmount, 0.0, 0.30) * 255.0), 0, 77);
 
-        if (!avgBehind.HasValue) return baseTint;
+        bool darkBackdrop = avgBehind.HasValue
+            ? ((0.299 * avgBehind.Value.R + 0.587 * avgBehind.Value.G + 0.114 * avgBehind.Value.B) / 255.0) < 0.52
+            : isDarkMode;
 
-        // Nudge adaptive tint smoothly toward backdrop luminance so glass never turns muddy
-        Color behind = avgBehind.Value;
-        double behindLuma = (0.299 * behind.R + 0.587 * behind.G + 0.114 * behind.B) / 255.0;
-
-        Color blended = GlassWindowHelper.BlendAdaptiveTint(baseTint, behind, 0.15);
-
-        // If light text is over a very bright wallpaper (or dark text over very dark), deepen alpha slightly
-        byte alpha = blended.A;
-        if (isDarkMode && behindLuma > 0.65)
-        {
-            alpha = (byte)Math.Min(0xB8, alpha + (int)((behindLuma - 0.65) * 90));
-        }
-        else if (!isDarkMode && behindLuma < 0.35)
-        {
-            alpha = (byte)Math.Min(0xB8, alpha + (int)((0.35 - behindLuma) * 95));
-        }
-
-        return Color.FromArgb(alpha, blended.R, blended.G, blended.B);
+        // White-ish on dark backgrounds so glass catches light; dark-ish on light backgrounds for definition
+        return darkBackdrop
+            ? Color.FromArgb(alpha, 0xF4, 0xF8, 0xFF)
+            : Color.FromArgb(alpha, 0x12, 0x16, 0x20);
     }
 
     private static int ColorDiff(Color a, Color b) =>
@@ -352,10 +454,6 @@ public sealed class GlassPanel : ContentControl
 
     #region Cursor-Reactive Specular Highlight Arc (Spring, Max 6px Shift, 0% Idle CPU)
 
-    /// <summary>
-    /// Updates the soft top-edge specular arc based on pointer position over this panel.
-    /// Shifts smoothly with a critically-damped spring (max ±6px vertical/edge offset) and stops at idle.
-    /// </summary>
     public void UpdateSpecularPointer(Point localPosition)
     {
         if (_specularArc is null || _specularTranslate is null || ActualWidth <= 10 || ActualHeight <= 10) return;
@@ -370,7 +468,6 @@ public sealed class GlassPanel : ContentControl
             _specularArc.Width = arcWidth;
         }
 
-        // Anchor along top-left edge and gently follow cursor (clamped inside surface, max ±6px vertical shift)
         double maxTravelX = Math.Max(0.0, ActualWidth - arcWidth);
         double desiredX = (normX * maxTravelX) + ((normX - 0.5) * 12.0);
         _targetSpecX = Math.Clamp(desiredX, 0.0, maxTravelX);
@@ -444,7 +541,6 @@ public sealed class GlassPanel : ContentControl
         double dt = Math.Clamp((now - _lastSpecTick) / 1000.0, 0.004, 0.05);
         _lastSpecTick = now;
 
-        // Critically damped spring (omega ~ 22 rad/s -> crisp ~160ms settle)
         const double omega = 22.0;
         StepSpring(ref _currentSpecX, ref _velSpecX, _targetSpecX, omega, dt);
         StepSpring(ref _currentSpecY, ref _velSpecY, _targetSpecY, omega, dt);
@@ -525,10 +621,10 @@ public sealed class GlassPanel : ContentControl
         innerClip.Freeze();
 
         if (_contentClipHost is not null) _contentClipHost.Clip = innerClip;
+        if (_frostedLayers is not null) _frostedLayers.Clip = innerClip;
         if (_liquidClipHost is not null) _liquidClipHost.Clip = innerClip;
         if (_specularClipHost is not null) _specularClipHost.Clip = innerClip;
 
-        // Clip out the interior of the shadow layer so translucent glass remains crystal clear
         if (_shadowClipHost is not null && ShowShadow)
         {
             const double bleed = 64.0;
@@ -572,10 +668,6 @@ public sealed class GlassPanel : ContentControl
         return geo;
     }
 
-    /// <summary>
-    /// Generates a deterministic, seamless 64x64 grayscale frosted-glass grain bitmap once
-    /// and freezes both BitmapSource and tiled ImageBrush for zero runtime overhead.
-    /// </summary>
     private static ImageBrush CreateFrozenNoiseBrush()
     {
         const int size = 64;

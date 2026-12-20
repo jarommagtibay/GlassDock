@@ -125,6 +125,35 @@ internal static class DockPageBuilder
             host.NotifyDockLive("Dock", saveNow: true);
         });
 
+        // Optional Windows Taskbar Buttons (Start & Show Desktop are always shown)
+        var tbLabel = new TextBlock
+        {
+            Text = "Optional taskbar buttons",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 10, 0, 4)
+        };
+        tbLabel.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+        stack.Children.Add(tbLabel);
+
+        AddToggle(stack, "Search button", beh.ShowSearchButton, v =>
+        {
+            beh.ShowSearchButton = v;
+            host.NotifyDockLive("Dock", saveNow: true);
+        });
+
+        AddToggle(stack, "Task View button", beh.ShowTaskViewButton, v =>
+        {
+            beh.ShowTaskViewButton = v;
+            host.NotifyDockLive("Dock", saveNow: true);
+        });
+
+        AddToggle(stack, "Notification Center button (Win+N)", beh.ShowNotificationCenterButton, v =>
+        {
+            beh.ShowNotificationCenterButton = v;
+            host.NotifyDockLive("Dock", saveNow: true);
+        });
+
         // Settings Global Hotkey capture row
         var hkGrid = new Grid { Margin = new Thickness(0, 10, 0, 0) };
         hkGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });

@@ -86,7 +86,7 @@ public sealed class ConfigService
         {
             Theme = ThemeMode.System,
             GlassQuality = GlassQuality.High,
-            GlassStyle = GlassStyleMode.Frosted,
+            GlassStyle = GlassStyleMode.LiquidGlass,
             IconSize = 48.0,
             MagnificationScale = 1.6,
             IconSpacing = 6.0,
@@ -98,6 +98,7 @@ public sealed class ConfigService
             UniformIconPlates = true,
             MatchWindowsAccent = true,
             CustomAccentHex = "#0A84FF",
+            ShowInScreenshots = true,
             ReducedTransparency = false
         },
         Behavior = new BehaviorConfig
@@ -105,17 +106,20 @@ public sealed class ConfigService
             Position = DockPosition.Bottom,
             AutoHide = false,
             AutoHideDelaySeconds = 0.45,
-            ReserveScreenSpace = false,
-            HideWindowsTaskbar = false,
+            ReserveScreenSpace = true,
+            HideWindowsTaskbar = true,
             ShowRunningDots = true,
             ShowLabels = true,
             ShowAllRunningApps = true,
             ShowOnAllMonitors = false,
-            LaunchAtStartup = false,
+            LaunchAtStartup = true,
+            ShowSearchButton = false,
+            ShowTaskViewButton = false,
+            ShowNotificationCenterButton = false,
             SettingsHotkey = "Ctrl+Alt+D"
         },
         PinnedApps = [],
-        EnabledWidgets = ["clock", "media"]
+        EnabledWidgets = ["clock", "quicksettings", "media"]
     };
 
     private static List<PinnedAppConfig> CreateDefaultPinnedApps() => [];

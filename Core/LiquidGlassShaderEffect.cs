@@ -8,9 +8,12 @@ using System.Windows.Media.Effects;
 namespace GlassDock.Core;
 
 /// <summary>
-/// Refracts a prefiltered desktop capture through a rounded glass edge.
-/// Compiles once via d3dcompiler_47.dll and caches the ps_3_0 shader.
-/// Falls back cleanly (IsSupported == false) if d3dcompiler_47.dll or ps_3_0 fails.
+/// Apple Liquid Glass WPF HLSL ps_3_0 ShaderEffect (compiled once via d3dcompiler_47.dll and cached).
+/// Renders a nearly clear optical glass body showing the real background sharply (1-2 px 5-tap blur),
+/// a convex squircle bevel (~45% of half-height) that visibly bends and magnifies the padded backdrop
+/// around the rim, ~1 px RGB chromatic dispersion on the rim only, dual specular rim lights (bright
+/// top-left + softer bottom-right), subtle Fresnel brightening, faint inner rim shadow, gentle +10%
+/// max local contrast protection, and SDF-antialiased rounded edges.
 /// </summary>
 public sealed class LiquidGlassShaderEffect : ShaderEffect
 {
@@ -35,26 +38,61 @@ public sealed class LiquidGlassShaderEffect : ShaderEffect
             typeof(LiquidGlassShaderEffect),
             new UIPropertyMetadata(24.0, PixelShaderConstantCallback(1)));
 
-    public static readonly DependencyProperty BlurRadiusProperty =
+    public static readonly DependencyProperty ClarityProperty =
         DependencyProperty.Register(
-            nameof(BlurRadius),
+            nameof(Clarity),
             typeof(double),
             typeof(LiquidGlassShaderEffect),
-            new UIPropertyMetadata(1.0, PixelShaderConstantCallback(2)));
+            new UIPropertyMetadata(1.2, PixelShaderConstantCallback(2)));
 
     public static readonly DependencyProperty RefractionStrengthProperty =
         DependencyProperty.Register(
             nameof(RefractionStrength),
             typeof(double),
             typeof(LiquidGlassShaderEffect),
-            new UIPropertyMetadata(1.0, PixelShaderConstantCallback(3)));
+            new UIPropertyMetadata(1.15, PixelShaderConstantCallback(3)));
 
     public static readonly DependencyProperty TintColorProperty =
         DependencyProperty.Register(
             nameof(TintColor),
             typeof(Color),
             typeof(LiquidGlassShaderEffect),
-            new UIPropertyMetadata(Color.FromArgb(0x38, 0x18, 0x1A, 0x22), PixelShaderConstantCallback(4)));
+            new UIPropertyMetadata(Color.FromArgb(0x17, 0xF5, 0xF9, 0xFF), PixelShaderConstantCallback(4)));
+
+    public static readonly DependencyProperty EdgeThicknessProperty =
+        DependencyProperty.Register(
+            nameof(EdgeThickness),
+            typeof(double),
+            typeof(LiquidGlassShaderEffect),
+            new UIPropertyMetadata(0.45, PixelShaderConstantCallback(5)));
+
+    public static readonly DependencyProperty HighlightStrengthProperty =
+        DependencyProperty.Register(
+            nameof(HighlightStrength),
+            typeof(double),
+            typeof(LiquidGlassShaderEffect),
+            new UIPropertyMetadata(1.0, PixelShaderConstantCallback(6)));
+
+    public static readonly DependencyProperty PillUvOffsetProperty =
+        DependencyProperty.Register(
+            nameof(PillUvOffset),
+            typeof(Point),
+            typeof(LiquidGlassShaderEffect),
+            new UIPropertyMetadata(new Point(0.0, 0.0), PixelShaderConstantCallback(7)));
+
+    public static readonly DependencyProperty PillUvScaleProperty =
+        DependencyProperty.Register(
+            nameof(PillUvScale),
+            typeof(Size),
+            typeof(LiquidGlassShaderEffect),
+            new UIPropertyMetadata(new Size(1.0, 1.0), PixelShaderConstantCallback(8)));
+
+    public static readonly DependencyProperty TextureSizeProperty =
+        DependencyProperty.Register(
+            nameof(TextureSize),
+            typeof(Size),
+            typeof(LiquidGlassShaderEffect),
+            new UIPropertyMetadata(new Size(400, 72), PixelShaderConstantCallback(9)));
 
     public Brush Input
     {
@@ -74,10 +112,10 @@ public sealed class LiquidGlassShaderEffect : ShaderEffect
         set => SetValue(CornerRadiusProperty, value);
     }
 
-    public double BlurRadius
+    public double Clarity
     {
-        get => (double)GetValue(BlurRadiusProperty);
-        set => SetValue(BlurRadiusProperty, value);
+        get => (double)GetValue(ClarityProperty);
+        set => SetValue(ClarityProperty, value);
     }
 
     public double RefractionStrength
@@ -92,6 +130,36 @@ public sealed class LiquidGlassShaderEffect : ShaderEffect
         set => SetValue(TintColorProperty, value);
     }
 
+    public double EdgeThickness
+    {
+        get => (double)GetValue(EdgeThicknessProperty);
+        set => SetValue(EdgeThicknessProperty, value);
+    }
+
+    public double HighlightStrength
+    {
+        get => (double)GetValue(HighlightStrengthProperty);
+        set => SetValue(HighlightStrengthProperty, value);
+    }
+
+    public Point PillUvOffset
+    {
+        get => (Point)GetValue(PillUvOffsetProperty);
+        set => SetValue(PillUvOffsetProperty, value);
+    }
+
+    public Size PillUvScale
+    {
+        get => (Size)GetValue(PillUvScaleProperty);
+        set => SetValue(PillUvScaleProperty, value);
+    }
+
+    public Size TextureSize
+    {
+        get => (Size)GetValue(TextureSizeProperty);
+        set => SetValue(TextureSizeProperty, value);
+    }
+
     public LiquidGlassShaderEffect()
     {
         var shader = CompiledShader.Value
@@ -101,45 +169,44 @@ public sealed class LiquidGlassShaderEffect : ShaderEffect
         UpdateShaderValue(InputProperty);
         UpdateShaderValue(ResolutionProperty);
         UpdateShaderValue(CornerRadiusProperty);
-        UpdateShaderValue(BlurRadiusProperty);
+        UpdateShaderValue(ClarityProperty);
         UpdateShaderValue(RefractionStrengthProperty);
         UpdateShaderValue(TintColorProperty);
+        UpdateShaderValue(EdgeThicknessProperty);
+        UpdateShaderValue(HighlightStrengthProperty);
+        UpdateShaderValue(PillUvOffsetProperty);
+        UpdateShaderValue(PillUvScaleProperty);
+        UpdateShaderValue(TextureSizeProperty);
     }
 
     private const string HlslSource = """
         sampler2D input : register(s0);
         float2 Resolution : register(c0);
         float CornerRadius : register(c1);
-        float BlurRadius : register(c2);
+        float Clarity : register(c2);
         float RefractionStrength : register(c3);
         float4 TintColor : register(c4);
-
-        float3 sampleBlurred(float2 uv, float2 stepUv)
-        {
-            float3 c = tex2D(input, uv).rgb * 0.24;
-            c += tex2D(input, clamp(uv + float2(stepUv.x, 0.0), 0.002, 0.998)).rgb * 0.12;
-            c += tex2D(input, clamp(uv - float2(stepUv.x, 0.0), 0.002, 0.998)).rgb * 0.12;
-            c += tex2D(input, clamp(uv + float2(0.0, stepUv.y), 0.002, 0.998)).rgb * 0.12;
-            c += tex2D(input, clamp(uv - float2(0.0, stepUv.y), 0.002, 0.998)).rgb * 0.12;
-            c += tex2D(input, clamp(uv + float2(stepUv.x, stepUv.y), 0.002, 0.998)).rgb * 0.07;
-            c += tex2D(input, clamp(uv + float2(-stepUv.x, stepUv.y), 0.002, 0.998)).rgb * 0.07;
-            c += tex2D(input, clamp(uv + float2(stepUv.x, -stepUv.y), 0.002, 0.998)).rgb * 0.07;
-            c += tex2D(input, clamp(uv + float2(-stepUv.x, -stepUv.y), 0.002, 0.998)).rgb * 0.07;
-            return c;
-        }
+        float EdgeThickness : register(c5);
+        float HighlightStrength : register(c6);
+        float2 PillUvOffset : register(c7);
+        float2 PillUvScale : register(c8);
+        float2 TextureSize : register(c9);
 
         float4 main(float2 uv : TEXCOORD) : COLOR
         {
             float2 res = max(Resolution, float2(4.0, 4.0));
-            float2 invRes = 1.0 / res;
             float2 halfSize = res * 0.5;
-            float r = clamp(CornerRadius, 2.0, min(halfSize.x, halfSize.y) - 1.0);
+            float minHalf = min(halfSize.x, halfSize.y);
+            float r = clamp(CornerRadius, 2.0, minHalf - 0.5);
 
             // Signed distance from rounded rectangle perimeter (in DIPs)
             float2 p = (uv - 0.5) * res;
             float2 q = abs(p) - (halfSize - r);
             float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
             float distFromEdge = max(0.0, -sd);
+
+            // Smooth SDF antialiasing on outer border; alpha is 1.0 inside the rounded shape
+            float shapeAlpha = saturate(0.5 - sd);
 
             // Analytic outward edge normal
             float2 sgn = float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
@@ -149,41 +216,63 @@ public sealed class LiquidGlassShaderEffect : ShaderEffect
                 ? (sgn * (cornerVec / cornerLen))
                 : ((q.x > q.y) ? float2(sgn.x, 0.0) : float2(0.0, sgn.y));
 
-            // Circular bevel. Refract a perpendicular viewing ray into glass
-            // (n = 1.5), then intersect the ray with the backdrop plane.
-            float band = min(r, 22.0);
-            float sinTheta = saturate(1.0 - distFromEdge / band);
-            float cosTheta = sqrt(saturate(1.0 - sinTheta * sinTheta));
-            float3 ray = refract(float3(0, 0, -1), float3(normal * sinTheta, cosTheta), 0.666667);
-            float depth = band * (0.85 + 0.45 * cosTheta);
-            float2 bend = ray.xy * (depth / max(0.1, -ray.z)) * RefractionStrength;
-            float2 samplePos = uv + (bend - p * 0.015 * RefractionStrength) * invRes;
-            float2 inset = 0.5 * invRes;
-            samplePos = clamp(samplePos, inset, 1.0 - inset);
+            // Convex squircle bevel (~45% of half-height): flat in center, steep at rim
+            float band = max(4.0, minHalf * clamp(EdgeThickness, 0.15, 0.75));
+            float t = saturate(1.0 - distFromEdge / band);
+            float t2 = t * t;
+            float t3 = t2 * t;
+            float t4 = t2 * t2;
+            float squircleSlope = t3 / pow(max(0.09, 1.0 - t4 * 0.91), 0.75);
 
-            // Keep the transmitted color continuous as the bevel flattens.
-            float3 glass = sampleBlurred(samplePos, invRes * BlurRadius * 2.0);
-            float2 split = bend * invRes * 0.047;
-            float3 dispersed = float3(tex2D(input, samplePos - split).r, glass.g,
-                                      tex2D(input, samplePos + split).b);
-            glass = lerp(glass, dispersed, sinTheta * saturate(RefractionStrength));
+            // Map pill UV into the +40px padded desktop texture so edge refraction samples real outside pixels
+            float2 texInv = 1.0 / max(TextureSize, float2(4.0, 4.0));
+            float2 baseTexUv = PillUvOffset + uv * PillUvScale;
+
+            // Lens bend along edge normal (strongest at rim, zero in flat center) + subtle optical magnification
+            float2 bendPx = normal * (squircleSlope * band * 0.56 * RefractionStrength);
+            float2 centerMagPx = -p * (0.016 * RefractionStrength * (1.0 - t2));
+            float2 sampleUv = clamp(baseTexUv + (bendPx + centerMagPx) * texInv, texInv, 1.0 - texInv);
+
+            // Crisp 5-tap optical blur (1-2 px default) - preserves sharp background details
+            float2 blurStep = max(0.0, Clarity) * texInv;
+            float3 c0 = tex2D(input, sampleUv).rgb;
+            float3 c1 = tex2D(input, clamp(sampleUv + float2( blurStep.x,  blurStep.y), texInv, 1.0 - texInv)).rgb;
+            float3 c2 = tex2D(input, clamp(sampleUv + float2(-blurStep.x,  blurStep.y), texInv, 1.0 - texInv)).rgb;
+            float3 c3 = tex2D(input, clamp(sampleUv + float2( blurStep.x, -blurStep.y), texInv, 1.0 - texInv)).rgb;
+            float3 c4 = tex2D(input, clamp(sampleUv + float2(-blurStep.x, -blurStep.y), texInv, 1.0 - texInv)).rgb;
+            float3 glass = c0 * 0.40 + (c1 + c2 + c3 + c4) * 0.15;
+
+            // ~1 px RGB chromatic dispersion strictly on the refracted rim
+            float dispWeight = saturate(t3) * saturate(RefractionStrength);
+            float2 dispUv = normal * (1.15 * dispWeight) * texInv;
+            float rSplit = tex2D(input, clamp(sampleUv + dispUv, texInv, 1.0 - texInv)).r;
+            float bSplit = tex2D(input, clamp(sampleUv - dispUv, texInv, 1.0 - texInv)).b;
+            glass.r = lerp(glass.r, rSplit, dispWeight * 0.85);
+            glass.b = lerp(glass.b, bSplit, dispWeight * 0.85);
+
+            // Subtle natural saturation lift (1.14, keeping colors true and lively)
             float luma = dot(glass, float3(0.2126, 0.7152, 0.0722));
-            glass = lerp(luma.xxx, glass, 1.32);
+            glass = saturate(lerp(luma.xxx, glass, 1.14));
 
-            // Local contrast protection for mixed light/dark backgrounds.
-            float dark = 1.0 - step(0.5, TintColor.g);
-            float conflict = lerp(1.0 - luma, luma, dark);
-            float tint = max(TintColor.a, smoothstep(0.30, 0.95, conflict) * 0.69);
-            tint += (1.0 - saturate(RefractionStrength)) * 0.22;
-            float3 body = lerp(glass, TintColor.rgb, saturate(tint));
+            // Clear 6-12% tint + at most +10% local darkening/lightening ONLY where text contrast would fail
+            float isDarkTint = 1.0 - step(0.5, TintColor.g);
+            float conflict = lerp(1.0 - luma, luma, isDarkTint);
+            float localProtect = smoothstep(0.60, 0.95, conflict) * 0.10;
+            float3 body = lerp(glass, TintColor.rgb, saturate(TintColor.a + localProtect));
 
-            // Narrow grazing reflection, with a darker return just inside it.
-            float facing = dot(normal, float2(-0.6, -0.8));
-            float glint = pow(abs(facing), 4.0) * (0.28 + 0.15 * facing);
-            float rim = exp2(-distFromEdge * 1.55);
-            float shoulder = sinTheta * sinTheta * (1.0 - rim);
-            float light = rim * glint + shoulder * (0.085 * facing - 0.038);
-            return float4(saturate(body + light * RefractionStrength), 1.0);
+            // Dual specular rim lights: bright 1.5-2px top-left edge + fainter bottom-right edge
+            float nDotTL = saturate(dot(normal, float2(-0.65, -0.76)));
+            float nDotBR = saturate(dot(normal, float2( 0.65,  0.76)));
+            float rimMask = 1.0 - smoothstep(0.0, 2.0, distFromEdge);
+            float specRim = rimMask * (pow(nDotTL, 1.55) * 0.56 + pow(nDotBR, 2.0) * 0.24);
+
+            // Subtle Fresnel brightening toward the rim + faint inner shadow just inside the rim
+            float fresnel = pow(t, 2.6) * 0.11;
+            float innerShadow = smoothstep(1.2, 3.0, distFromEdge) * (1.0 - smoothstep(3.0, 7.5, distFromEdge)) * 0.055;
+
+            float3 finalRgb = saturate(body + (specRim + fresnel - innerShadow) * HighlightStrength);
+            // Premultiplied alpha output for crisp WPF composition
+            return float4(finalRgb * shapeAlpha, shapeAlpha);
         }
         """;
 
@@ -206,11 +295,9 @@ public sealed class LiquidGlassShaderEffect : ShaderEffect
         IntPtr compilerLib = IntPtr.Zero;
         try
         {
-            // Dynamically load d3dcompiler_47.dll and unload it immediately after compiling
-            // so the ~25 MB HLSL compiler DLL does not stay resident in working set RAM.
             if (!NativeLibrary.TryLoad("d3dcompiler_47.dll", out compilerLib))
             {
-                Logger.Warn("d3dcompiler_47.dll not found; falling back to Frosted Tier A.");
+                Logger.Warn("d3dcompiler_47.dll not found; Liquid Glass shader unavailable.");
                 return null;
             }
 
@@ -262,7 +349,7 @@ public sealed class LiquidGlassShaderEffect : ShaderEffect
         }
         catch (Exception ex)
         {
-            Logger.Warn($"Liquid Glass shader unavailable (falling back to Frosted Tier A): {ex.Message}");
+            Logger.Warn($"Liquid Glass shader unavailable: {ex.Message}");
             return null;
         }
         finally

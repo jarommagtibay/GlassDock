@@ -536,6 +536,7 @@
                     <Grid Margin="14,10,14,16">
                         <controls:GlassPanel x:Name="TipGlass"
                                              CornerRadius="{StaticResource RadiusTooltip}"
+                                             AutoCaptureOnLoaded="True"
                                              Padding="11,5"
                                              Opacity="0">
                             <ContentPresenter HorizontalAlignment="Center"

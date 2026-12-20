@@ -115,6 +115,9 @@ internal static class DiagnosticsOverlayBuilder
         var dock = app?.PrimaryDock;
 
         sb.AppendLine($"GlassDock Diagnostics — {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+        string? fallbackReason = Core.GlassWindowHelper.GetAutomaticFallbackReason(host.SettingsService.Current.Appearance);
+        sb.AppendLine($"Glass renderer: {(fallbackReason is null ? "Liquid Glass (Live Refraction Active)" : $"Automatic Fallback ({fallbackReason})")}");
+        sb.AppendLine($"ShowInScreenshots: {host.SettingsService.Current.Appearance.ShowInScreenshots} | Shader supported: {Core.LiquidGlassShaderEffect.IsSupported} | Transparency enabled: {Core.GlassWindowHelper.IsSystemTransparencyEnabled()} | Battery Saver: {Core.GlassWindowHelper.IsBatterySaverActive()}");
         sb.AppendLine($"ShowAllRunningApps: {host.SettingsService.Current.Behavior.ShowAllRunningApps}");
         sb.AppendLine($"Config PinnedApps count: {host.SettingsService.Current.PinnedApps.Count}");
         sb.AppendLine();

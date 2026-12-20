@@ -20,20 +20,17 @@ internal static class LookPageBuilder
         string Name,
         ThemeMode Theme,
         string AccentHex,
-        GlassStyleMode Style,
-        double Blur,
-        double Tint,
         double Radius,
         Color SwatchA,
         Color SwatchB);
 
     private static readonly LookPreset[] Presets =
     [
-        new("Frosted Light", ThemeMode.Light, "#0A84FF", GlassStyleMode.Frosted, 1.0, 1.0, 24, Color.FromRgb(0xE8, 0xF1, 0xFF), Color.FromRgb(0x0A, 0x84, 0xFF)),
-        new("Smoked Dark", ThemeMode.Dark, "#0A84FF", GlassStyleMode.Frosted, 1.15, 1.15, 24, Color.FromRgb(0x1E, 0x20, 0x2C), Color.FromRgb(0x0A, 0x84, 0xFF)),
-        new("Clear Minimal", ThemeMode.System, "#32ADE6", GlassStyleMode.Clear, 0.85, 0.72, 26, Color.FromRgb(0xD6, 0xEC, 0xF8), Color.FromRgb(0x32, 0xAD, 0xE6)),
-        new("Neon Night", ThemeMode.Dark, "#BF5AF2", GlassStyleMode.Frosted, 1.25, 1.10, 22, Color.FromRgb(0x1B, 0x10, 0x33), Color.FromRgb(0xBF, 0x5A, 0xF2)),
-        new("Solid Mono", ThemeMode.Dark, "#8E8E93", GlassStyleMode.Solid, 0.50, 1.25, 16, Color.FromRgb(0x28, 0x28, 0x2D), Color.FromRgb(0x8E, 0x8E, 0x93))
+        new("Crystal Light", ThemeMode.Light, "#0A84FF", 24, Color.FromRgb(0xE8, 0xF3, 0xFF), Color.FromRgb(0x0A, 0x84, 0xFF)),
+        new("Midnight Glass", ThemeMode.Dark, "#0A84FF", 24, Color.FromRgb(0x1E, 0x22, 0x30), Color.FromRgb(0x0A, 0x84, 0xFF)),
+        new("Sky Tint", ThemeMode.System, "#32ADE6", 26, Color.FromRgb(0xD6, 0xEC, 0xF8), Color.FromRgb(0x32, 0xAD, 0xE6)),
+        new("Aurora Violet", ThemeMode.Dark, "#BF5AF2", 24, Color.FromRgb(0x1B, 0x12, 0x33), Color.FromRgb(0xBF, 0x5A, 0xF2)),
+        new("Graphite", ThemeMode.Dark, "#8E8E93", 20, Color.FromRgb(0x28, 0x2A, 0x30), Color.FromRgb(0x8E, 0x8E, 0x93))
     ];
 
     private static readonly (string Name, string Hex)[] AccentSwatches =
@@ -114,11 +111,9 @@ internal static class LookPageBuilder
                 app.Theme = captured.Theme;
                 app.MatchWindowsAccent = false;
                 app.CustomAccentHex = captured.AccentHex;
-                app.GlassStyle = captured.Style;
-                app.GlassQuality = captured.Style == GlassStyleMode.Solid ? GlassQuality.Low : GlassQuality.High;
-                app.ReducedTransparency = captured.Style == GlassStyleMode.Solid;
-                app.BlurStrength = captured.Blur;
-                app.TintStrength = captured.Tint;
+                app.GlassStyle = GlassStyleMode.LiquidGlass;
+                app.GlassQuality = GlassQuality.High;
+                app.ReducedTransparency = false;
                 app.CornerRadius = captured.Radius;
 
                 host.NotifyDockLive("Look", saveNow: true);
@@ -242,51 +237,53 @@ internal static class LookPageBuilder
         customColorGrid.Children.Add(hexBox);
         stack.Children.Add(customColorGrid);
 
-        // 4. Glass Style Segmented Control (Clear / Frosted / Solid)
-        AddSectionLabel(stack, "Glass style");
-        var segWrap = new Border
+        // 4. Liquid Glass Live Tuning Section (5 sliders + Reset to defaults)
+        var lgHeader = new Grid { Margin = new Thickness(0, 2, 0, 8) };
+        var lgTitle = new TextBlock { Text = "Liquid Glass", FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        lgTitle.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+
+        var resetGlassBtn = new Button
         {
-            CornerRadius = new CornerRadius(11),
-            Padding = new Thickness(3),
-            HorizontalAlignment = HorizontalAlignment.Left,
-            Margin = new Thickness(0, 0, 0, 14)
+            Content = "Reset to defaults",
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Padding = new Thickness(10, 4, 10, 4),
+            FontSize = 11.5
         };
-        segWrap.SetResourceReference(Border.BackgroundProperty, "GlassSubtleFillBrush");
-
-        var segStack = new StackPanel { Orientation = Orientation.Horizontal };
-        foreach (GlassStyleMode mode in new[] { GlassStyleMode.Clear, GlassStyleMode.Frosted, GlassStyleMode.Solid })
+        resetGlassBtn.SetResourceReference(FrameworkElement.StyleProperty, "GlassSecondaryButtonStyle");
+        resetGlassBtn.Click += (_, _) =>
         {
-            var captured = mode;
-            var rb = new RadioButton { Content = captured.ToString(), IsChecked = app.GlassStyle == captured, GroupName = "GlassStyleSeg" };
-            rb.SetResourceReference(FrameworkElement.StyleProperty, "GlassSegmentItemStyle");
-            rb.Checked += (_, _) =>
-            {
-                app.GlassStyle = captured;
-                app.GlassQuality = captured == GlassStyleMode.Solid ? GlassQuality.Low : GlassQuality.High;
-                app.ReducedTransparency = captured == GlassStyleMode.Solid;
-                host.NotifyDockLive("Look", saveNow: true);
-            };
-            segStack.Children.Add(rb);
-        }
-        segWrap.Child = segStack;
-        stack.Children.Add(segWrap);
-
-        var styleHint = new TextBlock
-        {
-            Text = "Clear: Liquid Glass edge refraction  ·  Frosted: Acrylic glass  ·  Solid: Reduced transparency",
-            Margin = new Thickness(0, -8, 0, 12),
-            TextWrapping = TextWrapping.Wrap
+            var def = new AppearanceConfig();
+            app.LiquidRefraction = def.LiquidRefraction;
+            app.LiquidEdgeThickness = def.LiquidEdgeThickness;
+            app.LiquidClarity = def.LiquidClarity;
+            app.LiquidTint = def.LiquidTint;
+            app.LiquidHighlight = def.LiquidHighlight;
+            app.CornerRadius = def.CornerRadius;
+            host.NotifyDockLive("Look", saveNow: true);
+            host.RefreshCurrentTab();
         };
-        styleHint.SetResourceReference(FrameworkElement.StyleProperty, "GlassCaptionTextStyle");
-        stack.Children.Add(styleHint);
+        lgHeader.Children.Add(lgTitle);
+        lgHeader.Children.Add(resetGlassBtn);
+        stack.Children.Add(lgHeader);
 
-        // 5. Sliders (Blur strength, Tint strength, Corner roundness 8-32px) — 30fps throttled, save on release
-        AddLiveSlider(stack, "Blur strength", 0.25, 1.5, 0.05, app.BlurStrength, v => $"{Math.Round(v * 100)}%",
-            v => { app.BlurStrength = Math.Round(v, 2); NotifyThrottled(); },
+        AddLiveSlider(stack, "Refraction", 0.0, 2.0, 0.05, app.LiquidRefraction, v => $"{Math.Round(v * 100)}%",
+            v => { app.LiquidRefraction = Math.Round(v, 2); NotifyThrottled(); },
             () => host.NotifyDockLive("Look", saveNow: true));
 
-        AddLiveSlider(stack, "Tint strength", 0.50, 1.5, 0.05, app.TintStrength, v => $"{Math.Round(v * 100)}%",
-            v => { app.TintStrength = Math.Round(v, 2); NotifyThrottled(); },
+        AddLiveSlider(stack, "Edge thickness", 0.15, 0.75, 0.02, app.LiquidEdgeThickness, v => $"{Math.Round(v * 100)}%",
+            v => { app.LiquidEdgeThickness = Math.Round(v, 2); NotifyThrottled(); },
+            () => host.NotifyDockLive("Look", saveNow: true));
+
+        AddLiveSlider(stack, "Clarity (blur)", 0.0, 3.0, 0.1, app.LiquidClarity, v => $"{v:F1} px",
+            v => { app.LiquidClarity = Math.Round(v, 1); NotifyThrottled(); },
+            () => host.NotifyDockLive("Look", saveNow: true));
+
+        AddLiveSlider(stack, "Tint", 0.0, 0.30, 0.01, app.LiquidTint, v => $"{Math.Round(v * 100)}%",
+            v => { app.LiquidTint = Math.Round(v, 2); NotifyThrottled(); },
+            () => host.NotifyDockLive("Look", saveNow: true));
+
+        AddLiveSlider(stack, "Highlight", 0.0, 2.0, 0.05, app.LiquidHighlight, v => $"{Math.Round(v * 100)}%",
+            v => { app.LiquidHighlight = Math.Round(v, 2); NotifyThrottled(); },
             () => host.NotifyDockLive("Look", saveNow: true));
 
         AddLiveSlider(stack, "Corner roundness", 8, 32, 1, app.CornerRadius, v => $"{Math.Round(v)} px",
@@ -307,6 +304,30 @@ internal static class LookPageBuilder
             host.NotifyDockLive("Look", saveNow: true);
         };
         stack.Children.Add(adaptToggle);
+
+        // 7. Screen capture visibility trade-off toggle (Part 3.6)
+        var captureToggle = new CheckBox
+        {
+            Content = "Show GlassDock in screenshots and recordings",
+            IsChecked = app.ShowInScreenshots,
+            Margin = new Thickness(0, 8, 0, 2)
+        };
+        captureToggle.SetResourceReference(FrameworkElement.StyleProperty, "GlassToggleSwitchStyle");
+        captureToggle.Click += (_, _) =>
+        {
+            app.ShowInScreenshots = captureToggle.IsChecked == true;
+            host.NotifyDockLive("Look", saveNow: true);
+        };
+        stack.Children.Add(captureToggle);
+
+        var captureHint = new TextBlock
+        {
+            Text = "When on, GlassDock stays visible in screenshots and recordings using clear fallback glass. Turn off to enable live Liquid Glass edge refraction (Windows hides capture-excluded windows from screenshots).",
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 6)
+        };
+        captureHint.SetResourceReference(FrameworkElement.StyleProperty, "GlassCaptionTextStyle");
+        stack.Children.Add(captureHint);
 
         scroll.Content = stack;
         return scroll;

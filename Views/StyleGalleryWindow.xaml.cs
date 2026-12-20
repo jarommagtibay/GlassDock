@@ -18,13 +18,18 @@ public partial class StyleGalleryWindow : Window
 {
     private readonly AppearanceConfig _baseAppearance;
     private bool _isDarkMode = true;
+    private bool _syncingSliders;
+    private BitmapSource? _wallpaperSnapshot;
+    private Color _wallpaperSampleColor = Color.FromRgb(0x14, 0x24, 0x38);
 
     public StyleGalleryWindow(AppearanceConfig? appearance = null)
     {
         _baseAppearance = appearance ?? new AppearanceConfig();
         InitializeComponent();
+        SyncSlidersFromAppearance();
         BuildDockPreviewIcons();
-        ApplyGalleryMode(isDark: true);
+        Loaded += (_, _) => ApplyGalleryMode(isDark: true);
+        SizeChanged += (_, _) => { if (IsLoaded) RefreshWallpaperRefraction(); };
     }
 
     public void ApplyGalleryMode(bool isDark)
@@ -65,15 +70,109 @@ public partial class StyleGalleryWindow : Window
             DarkModeBtn.Style = (Style)Application.Current.Resources["GlassSecondaryButtonStyle"];
         }
 
-        // Apply complete Medium (faux liquid glass) palette so the translucent layers blend live against the gallery wallpaper
+        _wallpaperSampleColor = wallpaperSample;
+
         var palette = ThemeService.BuildPalette(
             _baseAppearance,
             wallpaperColor: wallpaperSample,
             forceDarkMode: isDark,
-            forceQuality: GlassQuality.Medium,
+            forceQuality: GlassQuality.High,
             forceHighContrast: false);
 
         ThemeService.ApplyToResources(GalleryRoot.Resources, palette);
+        Dispatcher.BeginInvoke(RefreshWallpaperRefraction, System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
+    private void SyncSlidersFromAppearance()
+    {
+        _syncingSliders = true;
+        try
+        {
+            RefractionSlider.Value = _baseAppearance.LiquidRefraction;
+            EdgeSlider.Value = _baseAppearance.LiquidEdgeThickness;
+            ClaritySlider.Value = _baseAppearance.LiquidClarity;
+            TintSlider.Value = _baseAppearance.LiquidTint;
+            HighlightSlider.Value = _baseAppearance.LiquidHighlight;
+            UpdateSliderLabels();
+        }
+        finally
+        {
+            _syncingSliders = false;
+        }
+    }
+
+    private void UpdateSliderLabels()
+    {
+        RefractionValText.Text = $"{Math.Round(_baseAppearance.LiquidRefraction * 100)}%";
+        EdgeValText.Text = $"{Math.Round(_baseAppearance.LiquidEdgeThickness * 100)}%";
+        ClarityValText.Text = $"{_baseAppearance.LiquidClarity:F1} px";
+        TintValText.Text = $"{Math.Round(_baseAppearance.LiquidTint * 100)}%";
+        HighlightValText.Text = $"{Math.Round(_baseAppearance.LiquidHighlight * 100)}%";
+    }
+
+    private void OnTuningSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_syncingSliders || !IsLoaded) return;
+
+        _baseAppearance.LiquidRefraction = Math.Round(RefractionSlider.Value, 2);
+        _baseAppearance.LiquidEdgeThickness = Math.Round(EdgeSlider.Value, 2);
+        _baseAppearance.LiquidClarity = Math.Round(ClaritySlider.Value, 1);
+        _baseAppearance.LiquidTint = Math.Round(TintSlider.Value, 2);
+        _baseAppearance.LiquidHighlight = Math.Round(HighlightSlider.Value, 2);
+        UpdateSliderLabels();
+
+        foreach (var panel in new[] { PopupGlassPanel, ControlsGlassPanel, TooltipGlassPanel, DockGlassPanel })
+        {
+            panel.UpdateLiquidParams(_baseAppearance, _isDarkMode, _wallpaperSampleColor);
+        }
+    }
+
+    private void OnResetTuningClick(object sender, RoutedEventArgs e)
+    {
+        var def = new AppearanceConfig();
+        _baseAppearance.LiquidRefraction = def.LiquidRefraction;
+        _baseAppearance.LiquidEdgeThickness = def.LiquidEdgeThickness;
+        _baseAppearance.LiquidClarity = def.LiquidClarity;
+        _baseAppearance.LiquidTint = def.LiquidTint;
+        _baseAppearance.LiquidHighlight = def.LiquidHighlight;
+        SyncSlidersFromAppearance();
+        foreach (var panel in new[] { PopupGlassPanel, ControlsGlassPanel, TooltipGlassPanel, DockGlassPanel })
+        {
+            panel.UpdateLiquidParams(_baseAppearance, _isDarkMode, _wallpaperSampleColor);
+        }
+    }
+
+    /// <summary>
+    /// Renders WallpaperCanvas to a bitmap and feeds the exact +40px padded sub-rectangle
+    /// behind each gallery GlassPanel into LiquidGlassShaderEffect so every slider can be
+    /// judged live on both dark and light wallpapers.
+    /// </summary>
+    private void RefreshWallpaperRefraction()
+    {
+        if (!LiquidGlassShaderEffect.IsSupported || WallpaperCanvas.ActualWidth <= 4 || WallpaperCanvas.ActualHeight <= 4)
+            return;
+
+        int w = Math.Max(1, (int)Math.Round(WallpaperCanvas.ActualWidth));
+        int h = Math.Max(1, (int)Math.Round(WallpaperCanvas.ActualHeight));
+
+        var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(WallpaperCanvas);
+        rtb.Freeze();
+        _wallpaperSnapshot = rtb;
+
+        var fullSize = new Size(w, h);
+        foreach (var panel in new[] { PopupGlassPanel, ControlsGlassPanel, TooltipGlassPanel, DockGlassPanel })
+        {
+            if (panel.ActualWidth <= 4 || panel.ActualHeight <= 4) continue;
+            Point rel = panel.TranslatePoint(new Point(0, 0), WallpaperCanvas);
+            var uvOff = new Point(Math.Clamp(rel.X / w, 0, 1), Math.Clamp(rel.Y / h, 0, 1));
+            var uvScale = new Size(Math.Clamp(panel.ActualWidth / w, 0.01, 1), Math.Clamp(panel.ActualHeight / h, 0.01, 1));
+            var frame = new LiquidBackdropFrame(_wallpaperSnapshot, _wallpaperSampleColor, uvOff, uvScale, fullSize);
+            if (panel.EnableLiquidGlass(_baseAppearance, _isDarkMode))
+            {
+                panel.UpdateLiquidBackdrop(frame, _baseAppearance, _isDarkMode);
+            }
+        }
     }
 
     private void BuildDockPreviewIcons()

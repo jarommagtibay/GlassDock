@@ -52,7 +52,7 @@ public partial class SettingsWindow : Window
         _undoTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         _undoTimer.Tick += (_, _) => HideUndoToast();
 
-        _shellLiquidCapture = new DesktopBackdropCaptureService(this, GetShellScreenRectPx);
+        _shellLiquidCapture = new DesktopBackdropCaptureService(this, GetShellScreenRectPx, freezeOnOpenMode: true);
         _shellLiquidCapture.FrameUpdated += OnShellLiquidFrameUpdated;
         _shellLiquidCapture.CaptureFailed += _ => ShellGlassPanel.DisableLiquidGlass();
 
@@ -61,7 +61,7 @@ public partial class SettingsWindow : Window
             NavigateToTab("Items");
             SyncShellLiquidGlass();
         };
-        LocationChanged += (_, _) => _shellLiquidCapture.WakeActiveCadence();
+        LocationChanged += (_, _) => _shellLiquidCapture.ForceRecaptureOnce();
         Closed += (_, _) =>
         {
             _undoTimer.Stop();
@@ -89,24 +89,30 @@ public partial class SettingsWindow : Window
     private void SyncShellLiquidGlass()
     {
         var app = _settingsService.Current.Appearance;
-        var effectiveQuality = GlassWindowHelper.ResolveEffectiveQuality(app);
-        bool clear = app.GlassStyle == GlassStyleMode.Clear;
-        bool wantTierB = app.GlassStyle != GlassStyleMode.Solid && effectiveQuality == GlassQuality.High;
+        string? fallbackReason = GlassWindowHelper.GetAutomaticFallbackReason(app);
 
-        if (wantTierB)
+        if (fallbackReason is null)
         {
             var palette = ThemeService.BuildPalette(app);
-            double strength = Math.Clamp(app.BlurStrength, 0.25, 1.5);
-            _shellLiquidCapture.DiffusionDip = clear ? 7 + 9 * strength : 15 + 15 * strength;
-            bool ok = ShellGlassPanel.EnableLiquidGlass(app.BlurStrength, clear ? 1.25 : 0.0, palette.IsDarkMode, 0.85 + 0.45 * app.TintStrength);
+            if (ShellGlassPanel.IsLiquidGlassActive && _shellLiquidCapture.IsRunning)
+            {
+                ShellGlassPanel.UpdateLiquidParams(app, palette.IsDarkMode);
+                ShellGlassPanel.TintOverrideBrush = null;
+                return;
+            }
+
+            bool ok = ShellGlassPanel.EnableLiquidGlass(app, palette.IsDarkMode);
             if (ok && _shellLiquidCapture.TryStart())
             {
+                ShellGlassPanel.TintOverrideBrush = null;
                 return;
             }
         }
 
         _shellLiquidCapture.Stop();
         ShellGlassPanel.DisableLiquidGlass();
+        var fallbackPalette = ThemeService.BuildPalette(app, forceQuality: GlassQuality.Low);
+        ShellGlassPanel.TintOverrideBrush = fallbackPalette.GlassTintBrush;
     }
 
     private NativeMethods.RECT? GetShellScreenRectPx()
@@ -137,12 +143,12 @@ public partial class SettingsWindow : Window
         }
     }
 
-    private void OnShellLiquidFrameUpdated(System.Windows.Media.Imaging.BitmapSource frame, Color avgColor)
+    private void OnShellLiquidFrameUpdated(LiquidBackdropFrame frame)
     {
         if (!IsVisible) return;
         var app = _settingsService.Current.Appearance;
         var palette = ThemeService.BuildPalette(app);
-        ShellGlassPanel.UpdateLiquidBackdrop(frame, avgColor, palette.IsDarkMode, app.BlurStrength, 0.85 + 0.45 * app.TintStrength);
+        ShellGlassPanel.UpdateLiquidBackdrop(frame, app, palette.IsDarkMode);
     }
 
     private void OnSidebarMouseMove(object sender, MouseEventArgs e)

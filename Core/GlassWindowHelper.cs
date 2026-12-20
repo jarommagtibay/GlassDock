@@ -134,24 +134,49 @@ public static class GlassWindowHelper
         return true;
     }
 
+    private static string? _runtimeFallbackReason;
+    private static string? _lastLoggedFallbackReason;
+
     /// <summary>
-    /// Resolves effective GlassQuality honoring user preference, ReducedTransparency,
-    /// Windows transparency toggle, Battery Saver, High Contrast, and OS build support.
+    /// Returns the active automatic fallback reason if Liquid Glass live refraction cannot run right now,
+    /// or null when full live Liquid Glass refraction is active.
+    /// </summary>
+    public static string? GetAutomaticFallbackReason(AppearanceConfig? appearance = null)
+    {
+        if (IsHighContrastActive) return "Windows High Contrast mode is active";
+        if (!IsSystemTransparencyEnabled()) return "Windows transparency effects are turned off";
+        if (IsBatterySaverActive()) return "Battery Saver is active";
+        if (appearance?.ShowInScreenshots == true) return "Show GlassDock in screenshots and recordings is enabled";
+        if (!LiquidGlassShaderEffect.IsSupported) return "Liquid Glass HLSL shader is unavailable on this GPU/system";
+        return _runtimeFallbackReason;
+    }
+
+    public static void RecordRuntimeFallback(string? reason)
+    {
+        _runtimeFallbackReason = string.IsNullOrWhiteSpace(reason) ? null : reason;
+        if (_runtimeFallbackReason is not null && !string.Equals(_lastLoggedFallbackReason, _runtimeFallbackReason, StringComparison.Ordinal))
+        {
+            _lastLoggedFallbackReason = _runtimeFallbackReason;
+            Logger.Warn($"Liquid Glass automatic fallback active: {_runtimeFallbackReason}");
+        }
+        else if (_runtimeFallbackReason is null)
+        {
+            _lastLoggedFallbackReason = null;
+        }
+    }
+
+    /// <summary>
+    /// Resolves effective GlassQuality strictly via automatic system/failure fallback
+    /// (Liquid Glass is the only user style).
     /// </summary>
     public static GlassQuality ResolveEffectiveQuality(AppearanceConfig appearance)
     {
-        if (IsHighContrastActive || appearance.ReducedTransparency || !IsSystemTransparencyEnabled() || IsBatterySaverActive())
+        if (GetAutomaticFallbackReason(appearance) is not null)
         {
             return GlassQuality.Low;
         }
 
-        if (appearance.GlassQuality == GlassQuality.High && !WindowBackdropHelper.IsAcrylicSupported)
-        {
-            // On Windows 10 builds where acrylic blur is unreliable, fall back to Low/Medium safely.
-            return GlassQuality.Low;
-        }
-
-        return appearance.GlassQuality;
+        return GlassQuality.High;
     }
 
     /// <summary>

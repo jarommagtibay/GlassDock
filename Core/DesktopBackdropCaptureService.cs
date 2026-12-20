@@ -8,19 +8,39 @@ using System.Windows.Threading;
 namespace GlassDock.Core;
 
 /// <summary>
-/// Samples the desktop behind a capture-excluded window. Unchanged frames
-/// skip both the diffusion filter and the WPF upload.
+/// Padded-capture frame metadata passed to LiquidGlassShaderEffect so edge refraction
+/// samples real desktop pixels up to 40 px outside the glass pill.
+/// </summary>
+public readonly record struct LiquidBackdropFrame(
+    BitmapSource Bitmap,
+    Color AverageColor,
+    Point PillUvOffset,
+    Size PillUvScale,
+    Size TextureDipSize);
+
+/// <summary>
+/// Captures the desktop region directly behind a GlassPanel at NATIVE resolution
+/// with a +40 DIP padded margin on every side (clamped to the monitor):
+/// - Direct 1:1 BitBlt (SRCCOPY) with zero downscale and zero CPU blur.
+/// - Zero managed pixel array allocation: reads 48 probe pixels straight from DIB memory
+///   and uploads via WriteableBitmap.WritePixels(IntPtr) ONLY when pixels actually change.
+/// - Cadence: 60 fps (~16 ms) while the cursor is over the dock or backdrop pixels are changing,
+///   10 fps (100 ms) lightweight probe check when static, and stops completely when hidden/auto-hidden.
+/// - Excludes owner window via WDA_EXCLUDEFROMCAPTURE so the glass never captures itself.
 /// </summary>
 internal sealed class DesktopBackdropCaptureService : IDisposable
 {
-    private const int ActiveIntervalMs = 80;  // ~12.5 fps while background is changing
-    private const int IdleIntervalMs = 1500;  // Ultra-lightweight idle check while desktop is static
-    private const int IdleFrameThreshold = 4;
-    private const int HalftoneMode = 4;   // Average adjacent pixels to reduce shimmer on text.
-    private const int ProbeCount = 64;        // 64 evenly-spaced probes for noise-tolerant change detection
+    public const double PaddingDip = 40.0;
+
+    private const int ActiveIntervalMs = 16;   // 60 fps while pointer over dock or pixels changing
+    private const int IdleIntervalMs = 100;    // 10 fps probe-only check when static (0 GPU uploads)
+    private const int PopupIdleIntervalMs = 250; // 4 fps check for popups/launcher (frozen unless background changes)
+    private const int IdleFrameThreshold = 10;
+    private const int ProbeCount = 48;
 
     private readonly Window _ownerWindow;
     private readonly Func<NativeMethods.RECT?> _getTargetScreenRectPx;
+    private readonly bool _freezeOnOpenMode;
     private readonly DispatcherTimer _timer;
     private readonly byte[] _lastProbes = new byte[ProbeCount * 3];
 
@@ -31,75 +51,74 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
     private IntPtr _dibBits;
     private int _capWidth;
     private int _capHeight;
-    private byte[]? _pixelBuffer;
     private WriteableBitmap? _writeableBitmap;
 
     private bool _hasLastProbes;
+    private bool _pointerOver;
     private Color _lastAverageColor;
     private int _unchangedFrames;
     private bool _isRunning;
     private bool _disposed;
 
-    private byte[] _scratch = [];
-    public double DiffusionDip { get; set; }
-
     public bool IsRunning => _isRunning;
 
-    public event Action<BitmapSource, Color>? FrameUpdated;
+    public event Action<LiquidBackdropFrame>? FrameUpdated;
     public event Action<string>? CaptureFailed;
 
     public DesktopBackdropCaptureService(
         Window ownerWindow,
-        Func<NativeMethods.RECT?> getTargetScreenRectPx)
+        Func<NativeMethods.RECT?> getTargetScreenRectPx,
+        bool freezeOnOpenMode = false)
     {
         _ownerWindow = ownerWindow;
         _getTargetScreenRectPx = getTargetScreenRectPx;
+        _freezeOnOpenMode = freezeOnOpenMode;
 
         _timer = new DispatcherTimer(DispatcherPriority.Render, ownerWindow.Dispatcher)
         {
-            Interval = TimeSpan.FromMilliseconds(ActiveIntervalMs)
+            Interval = TimeSpan.FromMilliseconds(_freezeOnOpenMode ? PopupIdleIntervalMs : ActiveIntervalMs)
         };
         _timer.Tick += OnCaptureTick;
     }
 
-    // Three separable boxes approximate a Gaussian. Sliding sums keep cost
-    // independent of blur strength, with replicated edges to avoid black halos.
-    internal static void Diffuse(byte[] pixels, byte[] scratch, int width, int height, int rx, int ry)
+    /// <summary>
+    /// Computes the +40 px padded capture rect clamped to the monitor bounds,
+    /// plus the normalized UV offset & scale of the pill inside that padded texture.
+    /// </summary>
+    internal static (NativeMethods.RECT PaddedRect, Point UvOffset, Size UvScale) ComputePaddedCaptureRect(
+        NativeMethods.RECT pillRect,
+        NativeMethods.RECT monitorBounds,
+        int padPx)
     {
-        for (int pass = 0; pass < 3; pass++)
-        {
-            BlurLines(pixels, scratch, width, height, 4, width * 4, rx);
-            BlurLines(scratch, pixels, height, width, width * 4, 4, ry);
-        }
+        int pad = Math.Max(0, padPx);
+        int left = Math.Max(monitorBounds.Left, pillRect.Left - pad);
+        int top = Math.Max(monitorBounds.Top, pillRect.Top - pad);
+        int right = Math.Min(monitorBounds.Right, pillRect.Right + pad);
+        int bottom = Math.Min(monitorBounds.Bottom, pillRect.Bottom + pad);
+
+        if (right <= left) right = left + Math.Max(1, pillRect.Width);
+        if (bottom <= top) bottom = top + Math.Max(1, pillRect.Height);
+
+        var padded = new NativeMethods.RECT { Left = left, Top = top, Right = right, Bottom = bottom };
+        double padW = Math.Max(1, padded.Width);
+        double padH = Math.Max(1, padded.Height);
+
+        var uvOffset = new Point(
+            Math.Clamp((pillRect.Left - padded.Left) / padW, 0.0, 1.0),
+            Math.Clamp((pillRect.Top - padded.Top) / padH, 0.0, 1.0));
+        var uvScale = new Size(
+            Math.Clamp(pillRect.Width / padW, 0.01, 1.0),
+            Math.Clamp(pillRect.Height / padH, 0.01, 1.0));
+
+        return (padded, uvOffset, uvScale);
     }
 
-    private static void BlurLines(byte[] src, byte[] dst, int length, int lines, int stride, int pitch, int radius)
+    public void SetPointerOver(bool isOver)
     {
-        int divisor = 2 * radius + 1;
-        for (int line = 0; line < lines; line++)
+        _pointerOver = isOver;
+        if (isOver && _isRunning && !_freezeOnOpenMode)
         {
-            int start = line * pitch;
-            int b = radius, g = radius, r = radius; // round to nearest
-            for (int i = -radius; i <= radius; i++)
-            {
-                int k = start + Math.Clamp(i, 0, length - 1) * stride;
-                b += src[k];
-                g += src[k + 1];
-                r += src[k + 2];
-            }
-            for (int i = 0; i < length; i++)
-            {
-                int k = start + i * stride;
-                dst[k] = (byte)(b / divisor);
-                dst[k + 1] = (byte)(g / divisor);
-                dst[k + 2] = (byte)(r / divisor);
-                dst[k + 3] = 255;
-                int add = start + Math.Min(i + radius + 1, length - 1) * stride;
-                int remove = start + Math.Max(i - radius, 0) * stride;
-                b += src[add] - src[remove];
-                g += src[add + 1] - src[remove + 1];
-                r += src[add + 2] - src[remove + 2];
-            }
+            WakeActiveCadence();
         }
     }
 
@@ -113,10 +132,8 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
             return true;
         }
 
-        if (!LiquidGlassShaderEffect.IsSupported
-            || GlassWindowHelper.IsBatterySaverActive()
-            || GlassWindowHelper.IsHighContrastActive
-            || !GlassWindowHelper.IsSystemTransparencyEnabled())
+        var appCfg = (Application.Current as App)?.SettingsService?.Current.Appearance;
+        if (GlassWindowHelper.GetAutomaticFallbackReason(appCfg) is not null)
         {
             return false;
         }
@@ -124,11 +141,10 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
         IntPtr hwnd = new WindowInteropHelper(_ownerWindow).Handle;
         if (hwnd == IntPtr.Zero) return false;
 
-        // Exclude our window from desktop capture so we capture ONLY what is behind it (no feedback/flicker)
         if (!NativeMethods.SetWindowDisplayAffinity(hwnd, NativeMethods.WDA_EXCLUDEFROMCAPTURE))
         {
             int err = Marshal.GetLastWin32Error();
-            Logger.Warn($"WDA_EXCLUDEFROMCAPTURE unavailable (err={err}); falling back to Tier A Frosted glass.");
+            GlassWindowHelper.RecordRuntimeFallback($"WDA_EXCLUDEFROMCAPTURE unavailable (err={err})");
             return false;
         }
 
@@ -136,11 +152,10 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
         _isRunning = true;
         _hasLastProbes = false;
         _unchangedFrames = 0;
-        _timer.Interval = TimeSpan.FromMilliseconds(ActiveIntervalMs);
+        _timer.Interval = TimeSpan.FromMilliseconds(_freezeOnOpenMode ? PopupIdleIntervalMs : ActiveIntervalMs);
         _timer.Start();
 
-        // Capture first frame immediately
-        CaptureOnce();
+        CaptureOnce(forceUpload: true);
         return _isRunning;
     }
 
@@ -148,6 +163,7 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
     {
         if (!_isRunning) return;
         _isRunning = false;
+        _pointerOver = false;
         _timer.Stop();
 
         if (_excludedHwnd != IntPtr.Zero)
@@ -158,7 +174,7 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
             }
             catch
             {
-                // Ignore if window already closing.
+                // Ignore if window is already closing.
             }
             _excludedHwnd = IntPtr.Zero;
         }
@@ -168,42 +184,125 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
     {
         if (!_isRunning) return;
         _unchangedFrames = 0;
-        if (_timer.Interval.TotalMilliseconds > ActiveIntervalMs)
+        int targetMs = _freezeOnOpenMode ? PopupIdleIntervalMs : ActiveIntervalMs;
+        if (_timer.Interval.TotalMilliseconds > targetMs)
         {
-            _timer.Interval = TimeSpan.FromMilliseconds(ActiveIntervalMs);
+            _timer.Interval = TimeSpan.FromMilliseconds(targetMs);
         }
     }
 
-    private void OnCaptureTick(object? sender, EventArgs e) => CaptureOnce();
+    public void ForceRecaptureOnce()
+    {
+        if (!_isRunning) return;
+        _hasLastProbes = false;
+        CaptureOnce(forceUpload: true);
+    }
 
-    private void CaptureOnce()
+    /// <summary>
+    /// Captures a single native-resolution padded frame directly (used for transient tooltips
+    /// that open, freeze their glass backdrop, and close without running a background timer).
+    /// </summary>
+    public static LiquidBackdropFrame? CaptureSingleSnapshot(Window? excludeWindow, NativeMethods.RECT pillRect, double dpiX, double dpiY)
+    {
+        if (pillRect.Width < 4 || pillRect.Height < 4) return null;
+
+        IntPtr hwnd = excludeWindow is not null ? new WindowInteropHelper(excludeWindow).Handle : IntPtr.Zero;
+        bool excluded = false;
+        IntPtr screenDc = IntPtr.Zero;
+        IntPtr memDc = IntPtr.Zero;
+        IntPtr dib = IntPtr.Zero;
+        IntPtr oldObj = IntPtr.Zero;
+
+        try
+        {
+            if (hwnd != IntPtr.Zero)
+            {
+                excluded = NativeMethods.SetWindowDisplayAffinity(hwnd, NativeMethods.WDA_EXCLUDEFROMCAPTURE);
+            }
+
+            var monBounds = GetMonitorBoundsForRect(pillRect);
+            int padPx = (int)Math.Round(PaddingDip * Math.Max(dpiX, dpiY));
+            var (padded, uvOffset, uvScale) = ComputePaddedCaptureRect(pillRect, monBounds, padPx);
+
+            int w = Math.Clamp(padded.Width, 8, 2560);
+            int h = Math.Clamp(padded.Height, 8, 1440);
+
+            screenDc = NativeMethods.GetDC(IntPtr.Zero);
+            if (screenDc == IntPtr.Zero) return null;
+
+            memDc = NativeMethods.CreateCompatibleDC(screenDc);
+            if (memDc == IntPtr.Zero) return null;
+
+            var bmi = CreateTopDownBmi(w, h);
+            dib = NativeMethods.CreateDIBSection(memDc, ref bmi, NativeMethods.DIB_RGB_COLORS, out IntPtr bits, IntPtr.Zero, 0);
+            if (dib == IntPtr.Zero || bits == IntPtr.Zero) return null;
+
+            oldObj = NativeMethods.SelectObject(memDc, dib);
+            if (!NativeMethods.BitBlt(memDc, 0, 0, w, h, screenDc, padded.Left, padded.Top, NativeMethods.SRCCOPY))
+            {
+                return null;
+            }
+
+            var wb = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgr32, null);
+            int stride = w * 4;
+            wb.WritePixels(new Int32Rect(0, 0, w, h), bits, stride * h, stride);
+            wb.Freeze();
+
+            Color avg = SampleAverageColor(bits, w * h);
+            return new LiquidBackdropFrame(wb, avg, uvOffset, uvScale, new Size(w / dpiX, h / dpiY));
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (memDc != IntPtr.Zero && oldObj != IntPtr.Zero) NativeMethods.SelectObject(memDc, oldObj);
+            if (dib != IntPtr.Zero) NativeMethods.DeleteObject(dib);
+            if (memDc != IntPtr.Zero) NativeMethods.DeleteDC(memDc);
+            if (screenDc != IntPtr.Zero) NativeMethods.ReleaseDC(IntPtr.Zero, screenDc);
+            if (excluded && hwnd != IntPtr.Zero)
+            {
+                try { NativeMethods.SetWindowDisplayAffinity(hwnd, NativeMethods.WDA_NONE); } catch { }
+            }
+        }
+    }
+
+    private void OnCaptureTick(object? sender, EventArgs e) => CaptureOnce(forceUpload: false);
+
+    private void CaptureOnce(bool forceUpload)
     {
         if (_disposed || !_isRunning) return;
 
-        if (GlassWindowHelper.IsBatterySaverActive() || !_ownerWindow.IsVisible)
+        if (GlassWindowHelper.IsBatterySaverActive() || !GlassWindowHelper.IsSystemTransparencyEnabled() || !_ownerWindow.IsVisible)
         {
             Stop();
-            CaptureFailed?.Invoke("Battery saver or hidden window");
+            CaptureFailed?.Invoke("Battery saver, transparency disabled, or hidden window");
             return;
         }
 
-        NativeMethods.RECT? maybeRect = _getTargetScreenRectPx();
-        if (!maybeRect.HasValue) return;
+        NativeMethods.RECT? maybePill = _getTargetScreenRectPx();
+        if (!maybePill.HasValue) return;
 
-        var rect = maybeRect.Value;
-        int srcW = rect.Width;
-        int srcH = rect.Height;
-        if (srcW < 8 || srcH < 8) return;
+        var pillRect = maybePill.Value;
+        if (pillRect.Width < 8 || pillRect.Height < 8) return;
 
-        // Retain edge detail on the dock while bounding the cost of larger surfaces.
-        int dstW = Math.Clamp(srcW / 3, 16, 400);
-        int dstH = Math.Clamp(srcH / 3, 12, 260);
+        var dpi = VisualTreeHelper.GetDpi(_ownerWindow);
+        double dpiX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+        double dpiY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+
+        var monBounds = GetMonitorBoundsForRect(pillRect);
+        int padPx = (int)Math.Round(PaddingDip * Math.Max(dpiX, dpiY));
+        var (paddedRect, uvOffset, uvScale) = ComputePaddedCaptureRect(pillRect, monBounds, padPx);
+
+        int capW = Math.Clamp(paddedRect.Width, 8, 3840);
+        int capH = Math.Clamp(paddedRect.Height, 8, 2160);
 
         IntPtr screenDc = IntPtr.Zero;
         try
         {
-            EnsureCaptureSurface(dstW, dstH);
-            if (_memDc == IntPtr.Zero || _dibBits == IntPtr.Zero || _pixelBuffer is null || _writeableBitmap is null)
+            EnsureCaptureSurface(capW, capH);
+            if (_memDc == IntPtr.Zero || _dibBits == IntPtr.Zero || _writeableBitmap is null)
             {
                 return;
             }
@@ -211,25 +310,21 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
             screenDc = NativeMethods.GetDC(IntPtr.Zero);
             if (screenDc == IntPtr.Zero) return;
 
-            NativeMethods.SetStretchBltMode(_memDc, HalftoneMode);
-            bool ok = NativeMethods.StretchBlt(
-                _memDc, 0, 0, dstW, dstH,
-                screenDc, rect.Left, rect.Top, srcW, srcH,
+            // Direct 1:1 native-resolution BitBlt (no downscale, no CPU blur, zero managed allocation)
+            bool ok = NativeMethods.BitBlt(
+                _memDc, 0, 0, capW, capH,
+                screenDc, paddedRect.Left, paddedRect.Top,
                 NativeMethods.SRCCOPY);
 
             if (!ok)
             {
                 Stop();
-                CaptureFailed?.Invoke("StretchBlt failed");
+                CaptureFailed?.Invoke("BitBlt capture failed");
                 return;
             }
 
-            int byteCount = dstW * dstH * 4;
-            Marshal.Copy(_dibBits, _pixelBuffer, 0, byteCount);
-
-            // Noise-tolerant 64-point probe comparison + average color calculation (~5 microseconds).
-            // Ignores isolated 1-pixel cursor blinks/dither while instantly reacting to real backdrop changes.
-            int pixelCount = dstW * dstH;
+            // Probe 48 evenly-spaced pixels directly in unmanaged DIB memory (~2 microseconds)
+            int pixelCount = capW * capH;
             int step = Math.Max(1, pixelCount / ProbeCount);
             int changedProbes = 0;
             long sumR = 0, sumG = 0, sumB = 0;
@@ -237,10 +332,10 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
 
             for (int px = 0; px < pixelCount && probeIdx < ProbeCount; px += step)
             {
-                int off = px * 4;
-                byte b = _pixelBuffer[off];
-                byte g = _pixelBuffer[off + 1];
-                byte r = _pixelBuffer[off + 2];
+                int bgra = Marshal.ReadInt32(_dibBits, px * 4);
+                byte b = (byte)(bgra & 0xFF);
+                byte g = (byte)((bgra >> 8) & 0xFF);
+                byte r = (byte)((bgra >> 16) & 0xFF);
 
                 sumB += b;
                 sumG += g;
@@ -252,7 +347,7 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
                     int delta = Math.Abs(b - _lastProbes[pOff])
                         + Math.Abs(g - _lastProbes[pOff + 1])
                         + Math.Abs(r - _lastProbes[pOff + 2]);
-                    if (delta > 24) changedProbes++;
+                    if (delta > 16) changedProbes++;
                 }
 
                 _lastProbes[pOff] = b;
@@ -261,30 +356,28 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
                 probeIdx++;
             }
 
-            if (_hasLastProbes && changedProbes < 4)
+            bool pixelsChanged = forceUpload || !_hasLastProbes || changedProbes >= 2;
+            if (!pixelsChanged)
             {
                 _unchangedFrames++;
-                if (_unchangedFrames >= IdleFrameThreshold && _timer.Interval.TotalMilliseconds < IdleIntervalMs)
+                int idleMs = _freezeOnOpenMode ? PopupIdleIntervalMs : IdleIntervalMs;
+                if (!_pointerOver && _unchangedFrames >= IdleFrameThreshold && _timer.Interval.TotalMilliseconds < idleMs)
                 {
-                    _timer.Interval = TimeSpan.FromMilliseconds(IdleIntervalMs);
+                    _timer.Interval = TimeSpan.FromMilliseconds(idleMs);
                 }
                 return;
             }
 
             _hasLastProbes = true;
             _unchangedFrames = 0;
-            if (_timer.Interval.TotalMilliseconds > ActiveIntervalMs)
+            int activeMs = _freezeOnOpenMode ? PopupIdleIntervalMs : ActiveIntervalMs;
+            if (_timer.Interval.TotalMilliseconds > activeMs)
             {
-                _timer.Interval = TimeSpan.FromMilliseconds(ActiveIntervalMs);
+                _timer.Interval = TimeSpan.FromMilliseconds(activeMs);
             }
 
-            var dpi = VisualTreeHelper.GetDpi(_ownerWindow);
-            if (_scratch.Length < byteCount) _scratch = new byte[byteCount];
-            Diffuse(_pixelBuffer, _scratch, dstW, dstH,
-                Math.Max(1, (int)Math.Round(DiffusionDip * dpi.DpiScaleX * dstW / srcW)),
-                Math.Max(1, (int)Math.Round(DiffusionDip * dpi.DpiScaleY * dstH / srcH)));
-
-            _writeableBitmap.WritePixels(new Int32Rect(0, 0, dstW, dstH), _pixelBuffer, dstW * 4, 0);
+            int stride = capW * 4;
+            _writeableBitmap.WritePixels(new Int32Rect(0, 0, capW, capH), _dibBits, stride * capH, stride);
 
             if (probeIdx > 0)
             {
@@ -294,7 +387,14 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
                     (byte)(sumB / probeIdx));
             }
 
-            FrameUpdated?.Invoke(_writeableBitmap, _lastAverageColor);
+            var frame = new LiquidBackdropFrame(
+                _writeableBitmap,
+                _lastAverageColor,
+                uvOffset,
+                uvScale,
+                new Size(capW / dpiX, capH / dpiY));
+
+            FrameUpdated?.Invoke(frame);
         }
         catch (Exception ex)
         {
@@ -310,6 +410,53 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
             }
         }
     }
+
+    private static NativeMethods.RECT GetMonitorBoundsForRect(NativeMethods.RECT rect)
+    {
+        var center = new NativeMethods.POINT { X = (rect.Left + rect.Right) / 2, Y = (rect.Top + rect.Bottom) / 2 };
+        IntPtr hMon = NativeMethods.MonitorFromPoint(center, NativeMethods.MONITOR_DEFAULTTONEAREST);
+        if (hMon != IntPtr.Zero)
+        {
+            var info = new NativeMethods.MONITORINFO { cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>() };
+            if (NativeMethods.GetMonitorInfo(hMon, ref info))
+            {
+                return info.rcMonitor;
+            }
+        }
+
+        return WindowBackdropHelper.GetPrimaryMonitorRects().MonitorBoundsPx;
+    }
+
+    private static Color SampleAverageColor(IntPtr dibBits, int pixelCount)
+    {
+        int step = Math.Max(1, pixelCount / ProbeCount);
+        long sumR = 0, sumG = 0, sumB = 0;
+        int count = 0;
+        for (int px = 0; px < pixelCount && count < ProbeCount; px += step)
+        {
+            int bgra = Marshal.ReadInt32(dibBits, px * 4);
+            sumB += bgra & 0xFF;
+            sumG += (bgra >> 8) & 0xFF;
+            sumR += (bgra >> 16) & 0xFF;
+            count++;
+        }
+        return count > 0
+            ? Color.FromRgb((byte)(sumR / count), (byte)(sumG / count), (byte)(sumB / count))
+            : Color.FromRgb(0x40, 0x44, 0x52);
+    }
+
+    private static NativeMethods.BITMAPINFO CreateTopDownBmi(int width, int height) => new()
+    {
+        bmiHeader = new NativeMethods.BITMAPINFOHEADER
+        {
+            biSize = (uint)Marshal.SizeOf<NativeMethods.BITMAPINFOHEADER>(),
+            biWidth = width,
+            biHeight = -height, // top-down DIB
+            biPlanes = 1,
+            biBitCount = 32,
+            biCompression = NativeMethods.BI_RGB
+        }
+    };
 
     private void EnsureCaptureSurface(int width, int height)
     {
@@ -328,19 +475,7 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
             _memDc = NativeMethods.CreateCompatibleDC(screenDc);
             if (_memDc == IntPtr.Zero) return;
 
-            var bmi = new NativeMethods.BITMAPINFO
-            {
-                bmiHeader = new NativeMethods.BITMAPINFOHEADER
-                {
-                    biSize = (uint)Marshal.SizeOf<NativeMethods.BITMAPINFOHEADER>(),
-                    biWidth = width,
-                    biHeight = -height, // top-down DIB
-                    biPlanes = 1,
-                    biBitCount = 32,
-                    biCompression = NativeMethods.BI_RGB
-                }
-            };
-
+            var bmi = CreateTopDownBmi(width, height);
             _dibBitmap = NativeMethods.CreateDIBSection(_memDc, ref bmi, NativeMethods.DIB_RGB_COLORS, out _dibBits, IntPtr.Zero, 0);
             if (_dibBitmap == IntPtr.Zero || _dibBits == IntPtr.Zero)
             {
@@ -351,7 +486,6 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
             _oldObj = NativeMethods.SelectObject(_memDc, _dibBitmap);
             _capWidth = width;
             _capHeight = height;
-            _pixelBuffer = new byte[width * height * 4];
             _writeableBitmap = new WriteableBitmap(width, height, 96, 96, PixelFormats.Bgr32, null);
             _hasLastProbes = false;
         }
@@ -392,7 +526,6 @@ internal sealed class DesktopBackdropCaptureService : IDisposable
         _disposed = true;
         Stop();
         ReleaseGdiResources();
-        _pixelBuffer = null;
         _writeableBitmap = null;
     }
 }

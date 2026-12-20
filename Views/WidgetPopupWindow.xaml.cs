@@ -19,6 +19,7 @@ public partial class WidgetPopupWindow : Window
     private const double GapAboveDockDip = 12.0;
 
     private readonly Action? _onClosedCallback;
+    private readonly DesktopBackdropCaptureService _liquidCapture;
     private bool _isClosing;
 
     public string? OwnerWidgetId { get; }
@@ -42,6 +43,10 @@ public partial class WidgetPopupWindow : Window
 
         PopupGlassPanel.TintOverrideBrush = tintOverride;
         PopupGlassPanel.BackdropImageSource = backdropImage;
+
+        _liquidCapture = new DesktopBackdropCaptureService(this, GetPopupPanelScreenRectPx, freezeOnOpenMode: true);
+        _liquidCapture.FrameUpdated += OnPopupLiquidFrameUpdated;
+        _liquidCapture.CaptureFailed += _ => PopupGlassPanel.DisableLiquidGlass();
 
         Deactivated += OnPopupDeactivated;
         PreviewKeyDown += OnPopupKeyDown;
@@ -79,12 +84,16 @@ public partial class WidgetPopupWindow : Window
         Loaded += (_, _) =>
         {
             PositionRelativeToAnchor(anchorElement, dockPosition);
+            StartPopupLiquidGlass();
             // Downloads loads asynchronously and media sessions can appear or end while open.
             if (OwnerWidgetId is "stack-downloads" or "media")
                 SizeChanged += (_, _) =>
                 {
                     if (!_isClosing && anchorElement.IsLoaded)
+                    {
                         PositionRelativeToAnchor(anchorElement, dockPosition);
+                        _liquidCapture.ForceRecaptureOnce();
+                    }
                 };
             PlayOpenAnimation();
         };
@@ -211,9 +220,60 @@ public partial class WidgetPopupWindow : Window
         }
     }
 
+    private void StartPopupLiquidGlass()
+    {
+        if (_isClosing) return;
+        var appCfg = (Application.Current as App)?.SettingsService?.Current.Appearance ?? new AppearanceConfig();
+        if (GlassWindowHelper.GetAutomaticFallbackReason(appCfg) is not null) return;
+
+        bool isDark = ThemeService.BuildPalette(appCfg).IsDarkMode;
+        if (PopupGlassPanel.EnableLiquidGlass(appCfg, isDark))
+        {
+            if (!_liquidCapture.TryStart())
+            {
+                PopupGlassPanel.DisableLiquidGlass();
+            }
+        }
+    }
+
+    private NativeMethods.RECT? GetPopupPanelScreenRectPx()
+    {
+        if (_isClosing || !IsLoaded || !IsVisible || PopupGlassPanel.ActualWidth <= 0 || PopupGlassPanel.ActualHeight <= 0)
+            return null;
+
+        try
+        {
+            var dpi = VisualTreeHelper.GetDpi(this);
+            Point pt = PopupGlassPanel.PointToScreen(new Point(0, 0));
+            int w = (int)Math.Round(PopupGlassPanel.ActualWidth * dpi.DpiScaleX);
+            int h = (int)Math.Round(PopupGlassPanel.ActualHeight * dpi.DpiScaleY);
+            if (w <= 0 || h <= 0) return null;
+            return new NativeMethods.RECT
+            {
+                Left = (int)Math.Round(pt.X),
+                Top = (int)Math.Round(pt.Y),
+                Right = (int)Math.Round(pt.X) + w,
+                Bottom = (int)Math.Round(pt.Y) + h
+            };
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void OnPopupLiquidFrameUpdated(LiquidBackdropFrame frame)
+    {
+        if (_isClosing || !IsVisible) return;
+        var appCfg = (Application.Current as App)?.SettingsService?.Current.Appearance ?? new AppearanceConfig();
+        bool isDark = ThemeService.BuildPalette(appCfg).IsDarkMode;
+        PopupGlassPanel.UpdateLiquidBackdrop(frame, appCfg, isDark);
+    }
+
     private void OnPopupClosed(object? sender, EventArgs e)
     {
         _isClosing = true;
+        _liquidCapture.Dispose();
         Deactivated -= OnPopupDeactivated;
         PreviewKeyDown -= OnPopupKeyDown;
         _onClosedCallback?.Invoke();

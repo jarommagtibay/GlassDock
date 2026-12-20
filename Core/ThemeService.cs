@@ -157,22 +157,13 @@ public sealed class ThemeService : IDisposable
         });
 
         GlassQuality quality = forceQuality ?? GlassWindowHelper.ResolveEffectiveQuality(appearance);
-        if (!forceQuality.HasValue && appearance.GlassStyle == GlassStyleMode.Solid)
-        {
-            quality = GlassQuality.Low;
-        }
 
         Color accent = appearance.MatchWindowsAccent
             ? GlassWindowHelper.GetWindowsAccentColor()
             : GlassWindowHelper.GetWindowsAccentColor(appearance.CustomAccentHex);
 
-        double tintStrength = Math.Clamp(appearance.TintStrength, 0.5, 1.5);
-        if (appearance.GlassStyle == GlassStyleMode.Clear)
-        {
-            tintStrength *= 0.65;
-        }
-
-        double blurStrength = Math.Clamp(appearance.BlurStrength, 0.25, 1.5);
+        double tintStrength = Math.Clamp(appearance.TintStrength, 0.0, 1.5);
+        double blurStrength = Math.Clamp(appearance.BlurStrength, 0.0, 1.5);
         Color? effectiveWallpaper = appearance.WallpaperAdaptiveTint ? wallpaperColor : null;
 
         if (highContrast)
@@ -192,7 +183,7 @@ public sealed class ThemeService : IDisposable
             ? Color.FromArgb(0x54, 0xFF, 0xFF, 0xFF)  // 35% of primary
             : Color.FromArgb(0x4F, 0x00, 0x00, 0x00);
 
-        // Layer 2: Vertical Tint Gradient (modulated by GlassQuality, TintStrength, Adaptive Wallpaper Tint & 4.5:1 Contrast)
+        // Fallback / clear tinted glass fill (used only when live Liquid Glass falls back on failure/battery/transparency-off)
         Color topTint;
         Color bottomTint;
 
@@ -200,51 +191,42 @@ public sealed class ThemeService : IDisposable
         {
             byte topAlpha = quality switch
             {
-                GlassQuality.High => ScaleAlpha(0x73, tintStrength),    // ~45%
-                GlassQuality.Medium => ScaleAlpha(0xBD, tintStrength),  // ~74% faux glass
-                _ => 0xEC                                               // solid low-transparency
+                GlassQuality.High => ScaleAlpha(0x38, Math.Max(0.4, tintStrength)),
+                GlassQuality.Medium => ScaleAlpha(0x78, Math.Max(0.4, tintStrength)),
+                _ => 0xC8 // Simple clear tinted fallback glass fill
             };
             byte botAlpha = quality switch
             {
-                GlassQuality.High => ScaleAlpha(0x99, tintStrength),    // ~60%
-                GlassQuality.Medium => ScaleAlpha(0xD6, tintStrength),  // ~84% faux glass
-                _ => 0xF5
+                GlassQuality.High => ScaleAlpha(0x4C, Math.Max(0.4, tintStrength)),
+                GlassQuality.Medium => ScaleAlpha(0x8C, Math.Max(0.4, tintStrength)),
+                _ => 0xD6
             };
 
-            topTint = Color.FromArgb(topAlpha, 0x1C, 0x1C, 0x24);
-            bottomTint = Color.FromArgb(botAlpha, 0x10, 0x10, 0x16);
+            topTint = Color.FromArgb(topAlpha, 0x18, 0x1A, 0x22);
+            bottomTint = Color.FromArgb(botAlpha, 0x10, 0x12, 0x18);
         }
         else
         {
             byte topAlpha = quality switch
             {
-                GlassQuality.High => ScaleAlpha(0x61, tintStrength),    // ~38%
-                GlassQuality.Medium => ScaleAlpha(0xC8, tintStrength),  // ~78% faux glass
-                _ => 0xEE                                               // solid low-transparency
+                GlassQuality.High => ScaleAlpha(0x42, Math.Max(0.4, tintStrength)),
+                GlassQuality.Medium => ScaleAlpha(0x88, Math.Max(0.4, tintStrength)),
+                _ => 0xD4 // Simple clear tinted fallback glass fill
             };
             byte botAlpha = quality switch
             {
-                GlassQuality.High => ScaleAlpha(0x38, tintStrength),    // ~22%
-                GlassQuality.Medium => ScaleAlpha(0xB0, tintStrength),  // ~69% faux glass
-                _ => 0xE6
+                GlassQuality.High => ScaleAlpha(0x2E, Math.Max(0.4, tintStrength)),
+                GlassQuality.Medium => ScaleAlpha(0x76, Math.Max(0.4, tintStrength)),
+                _ => 0xC6
             };
 
-            topTint = Color.FromArgb(topAlpha, 0xFF, 0xFF, 0xFF);
-            bottomTint = Color.FromArgb(botAlpha, 0xF8, 0xFA, 0xFE);
+            topTint = Color.FromArgb(topAlpha, 0xFA, 0xFC, 0xFF);
+            bottomTint = Color.FromArgb(botAlpha, 0xF0, 0xF4, 0xFA);
         }
 
         // Apply subtle up-to-15% adaptive wallpaper tint
         topTint = GlassWindowHelper.BlendAdaptiveTint(topTint, effectiveWallpaper, 0.15);
         bottomTint = GlassWindowHelper.BlendAdaptiveTint(bottomTint, effectiveWallpaper, 0.15);
-
-        // Enforce WCAG 4.5:1 readability over sampled wallpaper (auto-deepen tint if needed)
-        topTint = GlassWindowHelper.EnsureReadableTintContrast(topTint, textPrimaryColor, effectiveWallpaper);
-        bottomTint = GlassWindowHelper.EnsureReadableTintContrast(bottomTint, textPrimaryColor, effectiveWallpaper);
-
-        if (appearance.GlassStyle == GlassStyleMode.Solid)
-        {
-            topTint.A = bottomTint.A = 255;
-        }
 
         var tintBrush = new LinearGradientBrush(topTint, bottomTint, new Point(0, 0), new Point(0, 1));
         tintBrush.Freeze();

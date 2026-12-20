@@ -47,11 +47,11 @@
                             </Border>
                         </Grid>
 
-                        <!-- Tier B Optional Live Refracted Liquid Glass Backdrop (Clear and high-quality Frosted Settings) -->
+                        <!-- Primary Liquid Glass Shader Backdrop (owns the whole glass body, bevel, dispersion, rim lights) -->
                         <Grid x:Name="PART_LiquidClipHost"
                               IsHitTestVisible="False"
                               Visibility="Collapsed">
-                            <!-- Canvas measures to zero. Only foreground content can size the dock. -->
+                            <!-- Canvas measures to zero so backdrop bitmaps never alter dock/popup layout size -->
                             <Canvas>
                                 <Image x:Name="PART_LiquidBackdropImage"
                                        Width="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
@@ -61,38 +61,19 @@
                             </Canvas>
                         </Grid>
 
-                        <!-- Cached static frosted-glass layers (2, 3, 4, 6, 7), clipped cleanly to rounded corners -->
-                        <Grid x:Name="PART_ContentClipHost" IsHitTestVisible="False" CacheMode="BitmapCache">
-                            <!-- Layer 2: Vertical Tint Gradient (or Solid High-Contrast / Low-Quality Fill) -->
+                        <!-- Fallback-only layers (HIDDEN when Liquid Glass is active: tint gradient, noise, saturation lift, top sheen) -->
+                        <Grid x:Name="PART_FrostedLayers" IsHitTestVisible="False" CacheMode="BitmapCache">
                             <Border x:Name="PART_TintLayer"
                                     CornerRadius="{TemplateBinding CornerRadius}"
                                     Background="{DynamicResource GlassTintBrush}" />
 
-                            <!-- Optional per-widget tint override (e.g. Weather condition gradient / Sticky Note pastel) -->
-                            <Border x:Name="TintOverrideLayer"
-                                    CornerRadius="{TemplateBinding CornerRadius}"
-                                    Background="{TemplateBinding TintOverrideBrush}" />
-
-                            <!-- Optional heavily blurred album art backdrop (Media popup @ 35% opacity) -->
-                            <Canvas ClipToBounds="True">
-                                <Image x:Name="BackdropImageLayer"
-                                       Width="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
-                                       Height="{Binding ActualHeight, RelativeSource={RelativeSource TemplatedParent}}"
-                                       Source="{TemplateBinding BackdropImageSource}"
-                                       Opacity="{TemplateBinding BackdropImageOpacity}"
-                                       Stretch="UniformToFill" />
-                            </Canvas>
-
-                            <!-- Layer 3: Saturation Lift (accent 6% from bottom-left) -->
                             <Border CornerRadius="{TemplateBinding CornerRadius}"
                                     Background="{DynamicResource GlassSaturationLiftBrush}"
                                     Opacity="{DynamicResource GlassEffectLayerOpacity}" />
 
-                            <!-- Layer 4: Frosted 64x64 Frozen Noise Texture (3.5% opacity) -->
                             <Rectangle Fill="{x:Static controls:GlassPanel.NoiseTileBrush}"
                                        Opacity="{DynamicResource GlassNoiseOpacity}" />
 
-                            <!-- Layer 7: Top Sheen (soft white-to-transparent covering top 35% at 10% opacity) -->
                             <Grid Opacity="{DynamicResource GlassEffectLayerOpacity}">
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="35*" />
@@ -103,37 +84,47 @@
                             </Grid>
                         </Grid>
 
-                        <!-- Interactive Cursor-Reactive Specular Highlight Arc (separate from static cache; 0% CPU at idle) -->
-                        <Grid x:Name="PART_SpecularClipHost" IsHitTestVisible="False">
-                            <Canvas>
-                            <Border x:Name="PART_SpecularArc"
-                                    Width="210"
-                                    Height="34"
-                                    HorizontalAlignment="Left"
-                                    VerticalAlignment="Top"
-                                    Margin="0,-10,0,0"
-                                    CornerRadius="999"
-                                    Background="{DynamicResource GlassSpecularArcBrush}"
-                                    Opacity="0" />
+                        <!-- Optional per-widget tint/album-art decoration clipped to rounded shape -->
+                        <Grid x:Name="PART_ContentClipHost" IsHitTestVisible="False">
+                            <Border x:Name="TintOverrideLayer"
+                                    CornerRadius="{TemplateBinding CornerRadius}"
+                                    Background="{TemplateBinding TintOverrideBrush}" />
+
+                            <Canvas ClipToBounds="True">
+                                <Image x:Name="BackdropImageLayer"
+                                       Width="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
+                                       Height="{Binding ActualHeight, RelativeSource={RelativeSource TemplatedParent}}"
+                                       Source="{TemplateBinding BackdropImageSource}"
+                                       Opacity="{TemplateBinding BackdropImageOpacity}"
+                                       Stretch="UniformToFill" />
                             </Canvas>
                         </Grid>
 
-                        <!-- Outer subtle dark refractive rim (1px around perimeter for cut-glass depth) -->
-                        <Border Margin="-1"
-                                CornerRadius="{TemplateBinding OuterCornerRadius}"
-                                BorderThickness="1"
-                                BorderBrush="{DynamicResource GlassOuterRimBrush}"
-                                SnapsToDevicePixels="True"
-                                IsHitTestVisible="False" />
+                        <!-- Interactive Cursor-Reactive Specular Highlight Arc (separate from static cache; max 6px shift; 0% idle CPU) -->
+                        <Grid x:Name="PART_SpecularClipHost" IsHitTestVisible="False">
+                            <Canvas>
+                                <Border x:Name="PART_SpecularArc"
+                                        Width="210"
+                                        Height="34"
+                                        HorizontalAlignment="Left"
+                                        VerticalAlignment="Top"
+                                        Margin="0,-10,0,0"
+                                        CornerRadius="999"
+                                        Background="{DynamicResource GlassSpecularArcBrush}"
+                                        Opacity="0" />
+                            </Canvas>
+                        </Grid>
 
-                        <!-- Layer 5: Specular Edge (1px top-left to bottom-right gradient rim) -->
-                        <Border CornerRadius="{TemplateBinding CornerRadius}"
+                        <!-- Subtle thin outer specular edge -->
+                        <Border x:Name="PART_SpecularEdge"
+                                CornerRadius="{TemplateBinding CornerRadius}"
                                 BorderThickness="1"
                                 BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
+                                Opacity="0.72"
                                 SnapsToDevicePixels="True"
                                 IsHitTestVisible="False" />
 
-                        <!-- Foreground Content (unclipped so rising 1.6x dock icons never clip and never invalidate glass cache) -->
+                        <!-- Foreground Content (unclipped so rising 1.6x dock icons never clip) -->
                         <ContentPresenter Margin="{TemplateBinding Padding}"
                                           HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                           VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />

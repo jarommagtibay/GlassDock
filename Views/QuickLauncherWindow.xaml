@@ -21,7 +21,8 @@
         <StackPanel Width="640">
 
             <!-- 640px wide, 56px tall, 28px radius Spotlight-style Liquid Glass search bar -->
-            <controls:GlassPanel Height="56"
+            <controls:GlassPanel x:Name="SearchGlassPanel"
+                                 Height="56"
                                  CornerRadius="{StaticResource RadiusLauncher}"
                                  Padding="20,0">
                 <Grid VerticalAlignment="Center">

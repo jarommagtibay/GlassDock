@@ -32,6 +32,8 @@ public partial class QuickLauncherWindow : Window
     private readonly DockConfig _config;
     private readonly IconCacheService _iconCache;
     private readonly ObservableCollection<LauncherResultItem> _results = [];
+    private readonly DesktopBackdropCaptureService _searchLiquidCapture;
+    private readonly DesktopBackdropCaptureService _resultsLiquidCapture;
 
     private List<(string Name, string Path, string Category)>? _cachedIndex;
     private CancellationTokenSource? _searchCts;
@@ -43,6 +45,20 @@ public partial class QuickLauncherWindow : Window
 
         InitializeComponent();
         ResultsList.ItemsSource = _results;
+
+        _searchLiquidCapture = new DesktopBackdropCaptureService(this, () => GetPanelRectPx(SearchGlassPanel), freezeOnOpenMode: true);
+        _searchLiquidCapture.FrameUpdated += f => ApplyLiquidFrame(SearchGlassPanel, f);
+        _searchLiquidCapture.CaptureFailed += _ => SearchGlassPanel.DisableLiquidGlass();
+
+        _resultsLiquidCapture = new DesktopBackdropCaptureService(this, () => GetPanelRectPx(ResultsGlassPanel), freezeOnOpenMode: true);
+        _resultsLiquidCapture.FrameUpdated += f => ApplyLiquidFrame(ResultsGlassPanel, f);
+        _resultsLiquidCapture.CaptureFailed += _ => ResultsGlassPanel.DisableLiquidGlass();
+
+        Closed += (_, _) =>
+        {
+            _searchLiquidCapture.Dispose();
+            _resultsLiquidCapture.Dispose();
+        };
 
         Deactivated += (_, _) => HideLauncher();
         PreviewKeyDown += (_, e) =>
@@ -95,6 +111,8 @@ public partial class QuickLauncherWindow : Window
         Activate();
         SearchBox.Focus();
 
+        StartLauncherLiquidGlass();
+
         // Build/refresh lightweight index asynchronously on first open
         if (_cachedIndex is null)
         {
@@ -105,7 +123,75 @@ public partial class QuickLauncherWindow : Window
     public void HideLauncher()
     {
         _searchCts?.Cancel();
+        _searchLiquidCapture.Stop();
+        _resultsLiquidCapture.Stop();
         if (IsVisible) Hide();
+    }
+
+    private void StartLauncherLiquidGlass()
+    {
+        if (GlassWindowHelper.GetAutomaticFallbackReason(_config.Appearance) is not null)
+        {
+            SearchGlassPanel.DisableLiquidGlass();
+            ResultsGlassPanel.DisableLiquidGlass();
+            return;
+        }
+
+        bool isDark = ThemeService.BuildPalette(_config.Appearance).IsDarkMode;
+        if (SearchGlassPanel.EnableLiquidGlass(_config.Appearance, isDark))
+        {
+            _searchLiquidCapture.TryStart();
+        }
+    }
+
+    private void SyncResultsLiquidGlass()
+    {
+        if (ResultsGlassPanel.Visibility != Visibility.Visible || GlassWindowHelper.GetAutomaticFallbackReason(_config.Appearance) is not null)
+        {
+            _resultsLiquidCapture.Stop();
+            ResultsGlassPanel.DisableLiquidGlass();
+            return;
+        }
+
+        bool isDark = ThemeService.BuildPalette(_config.Appearance).IsDarkMode;
+        if (ResultsGlassPanel.EnableLiquidGlass(_config.Appearance, isDark))
+        {
+            if (_resultsLiquidCapture.IsRunning) _resultsLiquidCapture.ForceRecaptureOnce();
+            else _resultsLiquidCapture.TryStart();
+        }
+    }
+
+    private void ApplyLiquidFrame(Controls.GlassPanel panel, LiquidBackdropFrame frame)
+    {
+        if (!IsVisible) return;
+        bool isDark = ThemeService.BuildPalette(_config.Appearance).IsDarkMode;
+        panel.UpdateLiquidBackdrop(frame, _config.Appearance, isDark);
+    }
+
+    private NativeMethods.RECT? GetPanelRectPx(Controls.GlassPanel panel)
+    {
+        if (!IsLoaded || !IsVisible || panel.Visibility != Visibility.Visible || panel.ActualWidth <= 0 || panel.ActualHeight <= 0)
+            return null;
+
+        try
+        {
+            var dpi = VisualTreeHelper.GetDpi(this);
+            Point pt = panel.PointToScreen(new Point(0, 0));
+            int w = (int)Math.Round(panel.ActualWidth * dpi.DpiScaleX);
+            int h = (int)Math.Round(panel.ActualHeight * dpi.DpiScaleY);
+            if (w <= 0 || h <= 0) return null;
+            return new NativeMethods.RECT
+            {
+                Left = (int)Math.Round(pt.X),
+                Top = (int)Math.Round(pt.Y),
+                Right = (int)Math.Round(pt.X) + w,
+                Bottom = (int)Math.Round(pt.Y) + h
+            };
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private Task BuildIndexAsync()
@@ -263,6 +349,7 @@ public partial class QuickLauncherWindow : Window
 
                 ResultsGlassPanel.Visibility = _results.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
                 if (_results.Count > 0) ResultsList.SelectedIndex = 0;
+                Dispatcher.BeginInvoke(SyncResultsLiquidGlass, System.Windows.Threading.DispatcherPriority.Loaded);
             });
         }
         catch (OperationCanceledException)

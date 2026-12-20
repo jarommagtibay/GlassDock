@@ -95,7 +95,11 @@ public sealed class TrayIconService : IDisposable
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (_taskbarCreated != 0 && msg == _taskbarCreated) AddIcon();
+        if (_taskbarCreated != 0 && msg == _taskbarCreated)
+        {
+            AddIcon();
+            TaskbarHelper.ReapplyIfHidden();
+        }
         if (msg == NativeMethods.WM_TRAYICON && !_disposed)
         {
             int mouseMsg = (int)(lParam.ToInt64() & 0xFFFF);
@@ -125,7 +129,7 @@ public sealed class TrayIconService : IDisposable
             NativeMethods.AppendMenu(menu, NativeMethods.MF_STRING, new UIntPtr(CmdReload), "Reload");
             NativeMethods.AppendMenu(menu, NativeMethods.MF_STRING, new UIntPtr(CmdRestart), "Restart");
             NativeMethods.AppendMenu(menu, NativeMethods.MF_SEPARATOR, UIntPtr.Zero, null);
-            NativeMethods.AppendMenu(menu, NativeMethods.MF_STRING, new UIntPtr(CmdExit), "Exit");
+            NativeMethods.AppendMenu(menu, NativeMethods.MF_STRING, new UIntPtr(CmdExit), "Restore Windows taskbar and exit");
 
             NativeMethods.GetCursorPos(out var pt);
             NativeMethods.SetForegroundWindow(hwnd);

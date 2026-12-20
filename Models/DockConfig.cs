@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace GlassDock.Models;
@@ -18,12 +19,35 @@ public enum GlassQuality
     Low
 }
 
-[JsonConverter(typeof(JsonStringEnumConverter))]
+[JsonConverter(typeof(GlassStyleModeJsonConverter))]
 public enum GlassStyleMode
 {
-    Clear,
-    Frosted,
-    Solid
+    LiquidGlass
+}
+
+/// <summary>
+/// Safely migrates legacy GlassStyle JSON values ("Frosted", "Solid", "Clear", or integers)
+/// into LiquidGlass without ever throwing on old configs.
+/// </summary>
+public sealed class GlassStyleModeJsonConverter : JsonConverter<GlassStyleMode>
+{
+    public override GlassStyleMode Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.String)
+        {
+            _ = reader.GetString();
+            return GlassStyleMode.LiquidGlass;
+        }
+        if (reader.TokenType == JsonTokenType.Number)
+        {
+            _ = reader.TryGetInt32(out _);
+            return GlassStyleMode.LiquidGlass;
+        }
+        return GlassStyleMode.LiquidGlass;
+    }
+
+    public override void Write(Utf8JsonWriter writer, GlassStyleMode value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(nameof(GlassStyleMode.LiquidGlass));
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -47,21 +71,21 @@ public enum DockItemType
 
 public sealed class DockConfig
 {
-    public const int CurrentSchemaVersion = 3;
+    public const int CurrentSchemaVersion = 4;
 
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
     public AppearanceConfig Appearance { get; set; } = new();
     public BehaviorConfig Behavior { get; set; } = new();
     public WidgetSettingsConfig Widgets { get; set; } = new();
     public List<PinnedAppConfig> PinnedApps { get; set; } = [];
-    public List<string> EnabledWidgets { get; set; } = ["clock", "media"];
+    public List<string> EnabledWidgets { get; set; } = ["clock", "quicksettings", "media"];
 }
 
 public sealed class AppearanceConfig
 {
     public ThemeMode Theme { get; set; } = ThemeMode.System;
     public GlassQuality GlassQuality { get; set; } = GlassQuality.High;
-    public GlassStyleMode GlassStyle { get; set; } = GlassStyleMode.Frosted;
+    public GlassStyleMode GlassStyle { get; set; } = GlassStyleMode.LiquidGlass;
     public double IconSize { get; set; } = 48.0;
     public double MagnificationScale { get; set; } = 1.6;
     public double IconSpacing { get; set; } = 6.0;
@@ -69,10 +93,17 @@ public sealed class AppearanceConfig
     public double ScreenEdgeMargin { get; set; } = 12.0;
     public double BlurStrength { get; set; } = 1.0;
     public double TintStrength { get; set; } = 1.0;
+    // Part 2 Liquid Glass optical tuning defaults (crystal clear on both light & dark wallpapers)
+    public double LiquidRefraction { get; set; } = 1.15;      // 0.0 - 2.0
+    public double LiquidEdgeThickness { get; set; } = 0.45;   // 0.15 - 0.75 (fraction of half-height)
+    public double LiquidClarity { get; set; } = 1.2;          // 0.0 - 3.0 px (5-tap blur)
+    public double LiquidTint { get; set; } = 0.09;            // 0.0 - 0.30 (6-12% default)
+    public double LiquidHighlight { get; set; } = 1.0;        // 0.0 - 2.0 (rim lights + Fresnel)
     public bool WallpaperAdaptiveTint { get; set; } = true;
     public bool UniformIconPlates { get; set; } = true;
     public bool MatchWindowsAccent { get; set; } = true;
     public string CustomAccentHex { get; set; } = "#0A84FF";
+    public bool ShowInScreenshots { get; set; } = true;
     public bool ReducedTransparency { get; set; } = false;
 }
 
@@ -81,13 +112,16 @@ public sealed class BehaviorConfig
     public DockPosition Position { get; set; } = DockPosition.Bottom;
     public bool AutoHide { get; set; } = false;
     public double AutoHideDelaySeconds { get; set; } = 0.45;
-    public bool ReserveScreenSpace { get; set; } = false;
-    public bool HideWindowsTaskbar { get; set; } = false;
+    public bool ReserveScreenSpace { get; set; } = true;
+    public bool HideWindowsTaskbar { get; set; } = true;
     public bool ShowRunningDots { get; set; } = true;
     public bool ShowLabels { get; set; } = true;
     public bool ShowAllRunningApps { get; set; } = true;
     public bool ShowOnAllMonitors { get; set; } = false;
-    public bool LaunchAtStartup { get; set; } = false;
+    public bool LaunchAtStartup { get; set; } = true;
+    public bool ShowSearchButton { get; set; } = false;
+    public bool ShowTaskViewButton { get; set; } = false;
+    public bool ShowNotificationCenterButton { get; set; } = false;
     public string SettingsHotkey { get; set; } = "Ctrl+Alt+D";
 }
 

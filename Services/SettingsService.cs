@@ -369,12 +369,6 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
                     app.Type = InferItemType(app.TargetPath, app.IsUwp);
                 }
 
-                config.Appearance.GlassStyle = config.Appearance.GlassQuality switch
-                {
-                    GlassQuality.Low => GlassStyleMode.Solid,
-                    _ => GlassStyleMode.Frosted
-                };
-
                 if (string.IsNullOrWhiteSpace(config.Appearance.CustomAccentHex))
                 {
                     config.Appearance.MatchWindowsAccent = true;
@@ -387,9 +381,22 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
                 }
             }
 
+            if (config.SchemaVersion < 4)
+            {
+                // Schema v4: Liquid Glass is the only style; clear legacy Frosted/Solid/ReducedTransparency flags
+                config.Appearance.GlassStyle = GlassStyleMode.LiquidGlass;
+                config.Appearance.GlassQuality = GlassQuality.High;
+                config.Appearance.ReducedTransparency = false;
+            }
+
             config.SchemaVersion = DockConfig.CurrentSchemaVersion;
             migrated = true;
         }
+
+        // Enforce Liquid Glass invariants even on manual JSON edits
+        config.Appearance.GlassStyle = GlassStyleMode.LiquidGlass;
+        config.Appearance.GlassQuality = GlassQuality.High;
+        config.Appearance.ReducedTransparency = false;
 
         // User-created duplicates may share paths and arguments. Identity is the pin ID.
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -415,6 +422,11 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
         config.Appearance.ScreenEdgeMargin = Math.Clamp(config.Appearance.ScreenEdgeMargin, 0.0, 48.0);
         config.Appearance.BlurStrength = Math.Clamp(config.Appearance.BlurStrength, 0.25, 1.5);
         config.Appearance.TintStrength = Math.Clamp(config.Appearance.TintStrength, 0.5, 1.5);
+        config.Appearance.LiquidRefraction = Math.Clamp(config.Appearance.LiquidRefraction, 0.0, 2.0);
+        config.Appearance.LiquidEdgeThickness = Math.Clamp(config.Appearance.LiquidEdgeThickness, 0.15, 0.75);
+        config.Appearance.LiquidClarity = Math.Clamp(config.Appearance.LiquidClarity, 0.0, 3.0);
+        config.Appearance.LiquidTint = Math.Clamp(config.Appearance.LiquidTint, 0.0, 0.30);
+        config.Appearance.LiquidHighlight = Math.Clamp(config.Appearance.LiquidHighlight, 0.0, 2.0);
 
         config.Behavior.AutoHideDelaySeconds = Math.Clamp(config.Behavior.AutoHideDelaySeconds, 0.0, 1.0);
         if (string.IsNullOrWhiteSpace(config.Behavior.SettingsHotkey))

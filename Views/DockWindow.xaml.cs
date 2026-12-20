@@ -43,6 +43,7 @@ public partial class DockWindow : Window
     private readonly AutoHideController _autoHideController;
     private readonly WidgetManager _widgetManager = new();
     private readonly DesktopBackdropCaptureService _liquidCaptureService;
+    private readonly uint _taskbarCreatedMsg = NativeMethods.RegisterWindowMessage("TaskbarCreated");
     private readonly int _monitorIndex;
     private readonly bool _isPrimaryInstance;
 
@@ -346,52 +347,42 @@ public partial class DockWindow : Window
     {
         if (_isClosing) return;
 
-        bool wantTierB = _config.Appearance.GlassStyle == GlassStyleMode.Clear
-            && palette.EffectiveQuality == GlassQuality.High
-            && !_isAutoHidden;
+        // Liquid Glass is the only style; disable legacy Acrylic backdrop window
+        _backdropWindow.SetAcrylicEnabled(false, palette.AcrylicTintColor);
 
-        if (wantTierB)
+        string? systemFallback = GlassWindowHelper.GetAutomaticFallbackReason(_config.Appearance);
+        if (systemFallback is null && !_isAutoHidden)
         {
-            _liquidCaptureService.DiffusionDip = 3 + 5 * Math.Clamp(_config.Appearance.BlurStrength, 0.25, 1.5);
-            bool shaderOk = DockPillBorder.EnableLiquidGlass(
-                _config.Appearance.BlurStrength,
-                refractionStrength: 1.0,
-                palette.IsDarkMode,
-                _config.Appearance.TintStrength);
-
-            if (shaderOk && _liquidCaptureService.TryStart())
+            if (DockPillBorder.IsLiquidGlassActive && _liquidCaptureService.IsRunning)
             {
-                // Disable Acrylic backdrop while Tier B refracts the live desktop behind the dock
-                _backdropWindow.SetAcrylicEnabled(false, palette.AcrylicTintColor);
+                DockPillBorder.UpdateLiquidParams(_config.Appearance, palette.IsDarkMode);
                 DockPillBorder.TintOverrideBrush = null;
                 return;
             }
 
-            // Tier B unavailable on this system -> fall back cleanly to Tier A Frosted
-            _liquidCaptureService.Stop();
-            DockPillBorder.DisableLiquidGlass();
+            bool shaderOk = DockPillBorder.EnableLiquidGlass(_config.Appearance, palette.IsDarkMode);
+
+            if (shaderOk && _liquidCaptureService.TryStart())
+            {
+                GlassWindowHelper.RecordRuntimeFallback(null);
+                DockPillBorder.TintOverrideBrush = null;
+                return;
+            }
+
+            GlassWindowHelper.RecordRuntimeFallback(shaderOk
+                ? "Desktop backdrop capture unavailable"
+                : "Liquid Glass shader initialization failed");
         }
-        else
+        else if (systemFallback is not null)
         {
-            _liquidCaptureService.Stop();
-            DockPillBorder.DisableLiquidGlass();
+            GlassWindowHelper.RecordRuntimeFallback(systemFallback);
         }
 
-        bool wantAcrylic = palette.EffectiveQuality == GlassQuality.High && !_isAutoHidden;
-        bool acrylicEnabled = _backdropWindow.SetAcrylicEnabled(wantAcrylic, palette.AcrylicTintColor);
-
-        if (wantAcrylic && !acrylicEnabled)
-        {
-            Logger.Warn("Acrylic blur could not be activated; falling back to Low quality solid glass.");
-            var fallback = ThemeService.BuildPalette(_config.Appearance, forceQuality: GlassQuality.Low);
-            DockPillBorder.TintOverrideBrush = fallback.GlassTintBrush;
-        }
-        else
-        {
-            DockPillBorder.TintOverrideBrush = null;
-        }
-
-        SyncBackdropToPill();
+        // Internal automatic fallback: clean clear tinted glass fill
+        _liquidCaptureService.Stop();
+        DockPillBorder.DisableLiquidGlass();
+        var fallbackPalette = ThemeService.BuildPalette(_config.Appearance, forceQuality: GlassQuality.Low);
+        DockPillBorder.TintOverrideBrush = fallbackPalette.GlassTintBrush;
     }
 
     private NativeMethods.RECT? GetDockPillCaptureRectPx()
@@ -405,42 +396,45 @@ public partial class DockWindow : Window
         return rect.Width > 0 && rect.Height > 0 ? rect : null;
     }
 
-    private void OnLiquidBackdropFrameUpdated(System.Windows.Media.Imaging.BitmapSource frame, Color avgColor)
+    private void OnLiquidBackdropFrameUpdated(LiquidBackdropFrame frame)
     {
         if (_isClosing || _isAutoHidden) return;
         DockPillBorder.UpdateLiquidBackdrop(
             frame,
-            avgColor,
-            _themeService.CurrentPalette.IsDarkMode,
-            _config.Appearance.BlurStrength,
-            _config.Appearance.TintStrength);
+            _config.Appearance,
+            _themeService.CurrentPalette.IsDarkMode);
     }
 
     private void OnLiquidBackdropFailed(string reason)
     {
         if (_isClosing) return;
-        Logger.Warn($"Falling back from Clear (Liquid Glass) to Frosted (Tier A): {reason}");
+        GlassWindowHelper.RecordRuntimeFallback(reason);
         DockPillBorder.DisableLiquidGlass();
-        if (!_isAutoHidden && _themeService.CurrentPalette.EffectiveQuality == GlassQuality.High)
-        {
-            _backdropWindow.SetAcrylicEnabled(true, _themeService.CurrentPalette.AcrylicTintColor);
-            SyncBackdropToPill();
-        }
+        var fallback = ThemeService.BuildPalette(_config.Appearance, forceQuality: GlassQuality.Low);
+        DockPillBorder.TintOverrideBrush = fallback.GlassTintBrush;
     }
 
     private void OnDockSizeChanged(object sender, SizeChangedEventArgs e)
     {
         PositionDockAndSyncBackdrop();
+        if (_config.Behavior.ReserveScreenSpace) UpdateAppBarReservation();
         _animationController.RefreshSlotCenters(DockContentPanel);
     }
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e) =>
-        Dispatcher.BeginInvoke(PositionDockAndSyncBackdrop);
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_isPrimaryInstance) TaskbarHelper.ReapplyIfHidden();
+            PositionDockAndSyncBackdrop();
+            UpdateAppBarReservation();
+        });
 
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
     {
         base.OnDpiChanged(oldDpi, newDpi);
+        if (_isPrimaryInstance) TaskbarHelper.ReapplyIfHidden();
         PositionDockAndSyncBackdrop();
+        UpdateAppBarReservation();
     }
 
     private void PositionDockAndSyncBackdrop()
@@ -535,7 +529,12 @@ public partial class DockWindow : Window
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == NativeMethods.WM_WINDOWPOSCHANGED && !_isSyncingPosition && _backdropWindow.IsAcrylicActive && !_isAutoHidden)
+        if (_taskbarCreatedMsg != 0 && msg == _taskbarCreatedMsg)
+        {
+            if (_isPrimaryInstance) TaskbarHelper.ReapplyIfHidden();
+            Dispatcher.BeginInvoke(UpdateAppBarReservation);
+        }
+        else if (msg == NativeMethods.WM_WINDOWPOSCHANGED && !_isSyncingPosition && _backdropWindow.IsAcrylicActive && !_isAutoHidden)
         {
             SyncBackdropToPill();
         }
@@ -576,9 +575,13 @@ public partial class DockWindow : Window
             _config.Behavior.AutoHide = false;
         }
 
+        SearchButtonSlot.Visibility = _config.Behavior.ShowSearchButton ? Visibility.Visible : Visibility.Collapsed;
+        TaskViewButtonSlot.Visibility = _config.Behavior.ShowTaskViewButton ? Visibility.Visible : Visibility.Collapsed;
+        NotificationCenterSlot.Visibility = _config.Behavior.ShowNotificationCenterButton ? Visibility.Visible : Visibility.Collapsed;
+
         ApplyAppearanceProperties();
         ApplyDockOrientation();
-        if (_isPrimaryInstance) UpdateAppBarReservation();
+        UpdateAppBarReservation();
         _autoHideController.SetEnabled(_config.Behavior.AutoHide, _config.Behavior.AutoHideDelaySeconds);
         PositionDockAndSyncBackdrop();
     }
@@ -656,8 +659,8 @@ public partial class DockWindow : Window
         var (_, monBoundsPx) = GetAssignedMonitorRects();
         bool vertical = _config.Behavior.Position != DockPosition.Bottom;
         double thickness = vertical ? DockPillBorder.ActualWidth : DockPillBorder.ActualHeight;
-        double pillThicknessDip = (thickness > 0 ? thickness : IconSize + 20.0)
-                                + _config.Appearance.ScreenEdgeMargin + 6.0;
+        double pillThicknessDip = (thickness > 0 ? thickness : IconSize + 16.0)
+                                + _config.Appearance.ScreenEdgeMargin;
         int thicknessPx = (int)Math.Round(pillThicknessDip * (vertical ? dpi.DpiScaleX : dpi.DpiScaleY));
 
         _appBarHelper.RegisterOrUpdate(hwnd, _config.Behavior.Position, monBoundsPx, thicknessPx);
@@ -757,6 +760,72 @@ public partial class DockWindow : Window
     private void OnOpenSettingsClick(object sender, RoutedEventArgs e) => OpenSettingsWindow();
     private void OnOpenStyleGalleryClick(object sender, RoutedEventArgs e) => (Application.Current as App)?.OpenStyleGallery();
     private void OnExitClick(object sender, RoutedEventArgs e) => Application.Current.Shutdown(0);
+
+    #region Taskbar Replacement Shell Buttons (Start, Search, Task View, Notification Center, Show Desktop)
+
+    private void OnShellButtonLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Grid slot) return;
+        if (slot.ToolTip is ToolTip tip) tip.CustomPopupPlacementCallback = CenterToolTipAboveIcon;
+        if (slot.Children.Count > 0 && slot.Children[0] is UIElement host)
+        {
+            var (scale, translate) = AttachMutableTransforms(host);
+            _animationController.RegisterSlot(slot, slot, scale, translate);
+            _animationController.RefreshSlotCenters(DockContentPanel);
+        }
+    }
+
+    private void OnShellButtonUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is Grid slot) _animationController.UnregisterSlot(slot);
+    }
+
+    private void OnStartButtonClick(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        _animationController.TriggerBounce(StartButtonSlot);
+        TaskbarHelper.OpenStartMenu();
+    }
+
+    private void OnStartButtonKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.Enter or Key.Space) { e.Handled = true; TaskbarHelper.OpenStartMenu(); }
+    }
+
+    private void OnSearchButtonClick(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        _animationController.TriggerBounce(SearchButtonSlot);
+        TaskbarHelper.OpenWindowsSearch();
+    }
+
+    private void OnTaskViewButtonClick(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        _animationController.TriggerBounce(TaskViewButtonSlot);
+        TaskbarHelper.OpenTaskView();
+    }
+
+    private void OnNotificationCenterClick(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        _animationController.TriggerBounce(NotificationCenterSlot);
+        TaskbarHelper.OpenNotificationCenter();
+    }
+
+    private void OnShowDesktopClick(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        _animationController.TriggerBounce(ShowDesktopSlot);
+        TaskbarHelper.ToggleShowDesktop();
+    }
+
+    private void OnShowDesktopKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.Enter or Key.Space) { e.Handled = true; TaskbarHelper.ToggleShowDesktop(); }
+    }
+
+    #endregion
 
     private void OnDockItemLoaded(object sender, RoutedEventArgs e)
     {
@@ -1166,13 +1235,14 @@ public partial class DockWindow : Window
         Point pos = e.GetPosition(DockContentPanel);
         _animationController.UpdatePointer(_config.Behavior.Position == DockPosition.Bottom ? pos.X : pos.Y, DockContentPanel);
         DockPillBorder.UpdateSpecularPointer(e.GetPosition(DockPillBorder));
-        _liquidCaptureService.WakeActiveCadence();
+        _liquidCaptureService.SetPointerOver(true);
     }
 
     private void OnDockPointerLeave(object sender, MouseEventArgs e)
     {
         _animationController.EndPointerHover();
         DockPillBorder.ClearSpecularPointer();
+        _liquidCaptureService.SetPointerOver(false);
     }
 
     private void OnRunningAppsChanged(object? sender, IReadOnlyList<RunningAppGroup> runningGroups)

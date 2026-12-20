@@ -60,7 +60,7 @@
                 </Grid.ColumnDefinitions>
 
                 <!-- Left: Widget Popup Preview (20px radius GlassPanel) -->
-                <controls:GlassPanel Grid.Column="0" CornerRadius="{StaticResource RadiusPopup}" Padding="18" VerticalAlignment="Center">
+                <controls:GlassPanel x:Name="PopupGlassPanel" Grid.Column="0" CornerRadius="{StaticResource RadiusPopup}" Padding="18" VerticalAlignment="Center">
                     <StackPanel>
                         <Grid Margin="0,0,0,12">
                             <TextBlock Text="Widget Popup · Now Playing" Style="{StaticResource GlassTitleTextStyle}" VerticalAlignment="Center" />
@@ -126,40 +126,53 @@
                     </StackPanel>
                 </controls:GlassPanel>
 
-                <!-- Right: Controls Showcase (Buttons, Sliders, Toggles) -->
-                <controls:GlassPanel Grid.Column="2" CornerRadius="{StaticResource RadiusPopup}" Padding="18" VerticalAlignment="Center">
+                <!-- Right: Live Liquid Glass Tuning Sliders & Controls -->
+                <controls:GlassPanel x:Name="ControlsGlassPanel" Grid.Column="2" CornerRadius="{StaticResource RadiusPopup}" Padding="18" VerticalAlignment="Center">
                     <StackPanel>
-                        <TextBlock Text="Controls &amp; Tokens" Style="{StaticResource GlassTitleTextStyle}" Margin="0,0,0,14" />
+                        <Grid Margin="0,0,0,12">
+                            <TextBlock Text="Liquid Glass Live Tuning" Style="{StaticResource GlassTitleTextStyle}" VerticalAlignment="Center" />
+                            <Button Content="Reset" HorizontalAlignment="Right" Padding="10,4" FontSize="11.5" Style="{StaticResource GlassSecondaryButtonStyle}" Click="OnResetTuningClick" />
+                        </Grid>
 
-                        <!-- Buttons row -->
-                        <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
-                            <Button Content="Primary Action" Style="{StaticResource GlassPrimaryButtonStyle}" Margin="0,0,10,0" />
-                            <Button Content="Secondary" Style="{StaticResource GlassSecondaryButtonStyle}" Margin="0,0,10,0" />
-                            <Button Style="{StaticResource GlassCircleButtonStyle}" Margin="0,0,8,0">
-                                <TextBlock Text="&#xE701;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="15" />
-                            </Button>
+                        <Grid Margin="0,0,0,2">
+                            <TextBlock Text="Refraction" Style="{StaticResource GlassBodyTextStyle}" />
+                            <TextBlock x:Name="RefractionValText" Text="115%" Style="{StaticResource GlassCaptionTextStyle}" HorizontalAlignment="Right" />
+                        </Grid>
+                        <Slider x:Name="RefractionSlider" Minimum="0" Maximum="2" TickFrequency="0.05" IsSnapToTickEnabled="True" Value="1.15" Style="{StaticResource GlassSliderStyle}" Margin="0,0,0,6" ValueChanged="OnTuningSliderChanged" />
+
+                        <Grid Margin="0,0,0,2">
+                            <TextBlock Text="Edge thickness" Style="{StaticResource GlassBodyTextStyle}" />
+                            <TextBlock x:Name="EdgeValText" Text="45%" Style="{StaticResource GlassCaptionTextStyle}" HorizontalAlignment="Right" />
+                        </Grid>
+                        <Slider x:Name="EdgeSlider" Minimum="0.15" Maximum="0.75" TickFrequency="0.02" IsSnapToTickEnabled="True" Value="0.45" Style="{StaticResource GlassSliderStyle}" Margin="0,0,0,6" ValueChanged="OnTuningSliderChanged" />
+
+                        <Grid Margin="0,0,0,2">
+                            <TextBlock Text="Clarity (blur)" Style="{StaticResource GlassBodyTextStyle}" />
+                            <TextBlock x:Name="ClarityValText" Text="1.2 px" Style="{StaticResource GlassCaptionTextStyle}" HorizontalAlignment="Right" />
+                        </Grid>
+                        <Slider x:Name="ClaritySlider" Minimum="0" Maximum="3" TickFrequency="0.1" IsSnapToTickEnabled="True" Value="1.2" Style="{StaticResource GlassSliderStyle}" Margin="0,0,0,6" ValueChanged="OnTuningSliderChanged" />
+
+                        <Grid Margin="0,0,0,2">
+                            <TextBlock Text="Tint" Style="{StaticResource GlassBodyTextStyle}" />
+                            <TextBlock x:Name="TintValText" Text="9%" Style="{StaticResource GlassCaptionTextStyle}" HorizontalAlignment="Right" />
+                        </Grid>
+                        <Slider x:Name="TintSlider" Minimum="0" Maximum="0.30" TickFrequency="0.01" IsSnapToTickEnabled="True" Value="0.09" Style="{StaticResource GlassSliderStyle}" Margin="0,0,0,6" ValueChanged="OnTuningSliderChanged" />
+
+                        <Grid Margin="0,0,0,2">
+                            <TextBlock Text="Highlight" Style="{StaticResource GlassBodyTextStyle}" />
+                            <TextBlock x:Name="HighlightValText" Text="100%" Style="{StaticResource GlassCaptionTextStyle}" HorizontalAlignment="Right" />
+                        </Grid>
+                        <Slider x:Name="HighlightSlider" Minimum="0" Maximum="2" TickFrequency="0.05" IsSnapToTickEnabled="True" Value="1.0" Style="{StaticResource GlassSliderStyle}" Margin="0,0,0,10" ValueChanged="OnTuningSliderChanged" />
+
+                        <!-- Controls preview -->
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                            <Button Content="Primary" Style="{StaticResource GlassPrimaryButtonStyle}" Margin="0,0,8,0" />
+                            <Button Content="Secondary" Style="{StaticResource GlassSecondaryButtonStyle}" Margin="0,0,8,0" />
                             <Button Style="{StaticResource GlassCircleButtonStyle}" Background="{DynamicResource AccentBrush}">
                                 <TextBlock Text="&#xE702;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="15" Foreground="White" />
                             </Button>
                         </StackPanel>
-
-                        <!-- Sliders -->
-                        <Grid Margin="0,0,0,4">
-                            <TextBlock Text="Volume" Style="{StaticResource GlassBodyTextStyle}" FontWeight="SemiBold" />
-                            <TextBlock Text="72%" Style="{StaticResource GlassCaptionTextStyle}" HorizontalAlignment="Right" />
-                        </Grid>
-                        <Slider Minimum="0" Maximum="100" Value="72" Style="{StaticResource GlassSliderStyle}" Margin="0,0,0,10" />
-
-                        <Grid Margin="0,0,0,4">
-                            <TextBlock Text="Brightness" Style="{StaticResource GlassBodyTextStyle}" FontWeight="SemiBold" />
-                            <TextBlock Text="85%" Style="{StaticResource GlassCaptionTextStyle}" HorizontalAlignment="Right" />
-                        </Grid>
-                        <Slider Minimum="0" Maximum="100" Value="85" Style="{StaticResource GlassSliderStyle}" Margin="0,0,0,12" />
-
-                        <!-- Pill Toggles (44x26) -->
                         <CheckBox Content="Uniform glass icon plates" IsChecked="True" Style="{StaticResource GlassToggleSwitchStyle}" />
-                        <CheckBox Content="Auto-hide dock on window overlap" IsChecked="False" Style="{StaticResource GlassToggleSwitchStyle}" />
-                        <CheckBox Content="Adaptive wallpaper glass tinting" IsChecked="True" Style="{StaticResource GlassToggleSwitchStyle}" />
                     </StackPanel>
                 </controls:GlassPanel>
             </Grid>
@@ -167,7 +180,8 @@
             <!-- Bottom Showcase: Tooltip + Floating Liquid Glass Dock (24px radius) -->
             <StackPanel Grid.Row="2" HorizontalAlignment="Center" Margin="0,4,0,4">
                 <!-- 10px radius Glass Tooltip preview -->
-                <controls:GlassPanel CornerRadius="{StaticResource RadiusTooltip}"
+                <controls:GlassPanel x:Name="TooltipGlassPanel"
+                                     CornerRadius="{StaticResource RadiusTooltip}"
                                      Padding="12,5"
                                      HorizontalAlignment="Left"
                                      Margin="76,0,0,10">
@@ -175,7 +189,7 @@
                 </controls:GlassPanel>
 
                 <!-- 24px radius Floating Glass Dock Preview -->
-                <controls:GlassPanel CornerRadius="{StaticResource RadiusDock}" Padding="10,10,10,6">
+                <controls:GlassPanel x:Name="DockGlassPanel" CornerRadius="{StaticResource RadiusDock}" Padding="10,10,10,6">
                     <StackPanel x:Name="DockPreviewRow" Orientation="Horizontal" VerticalAlignment="Center" />
                 </controls:GlassPanel>
             </StackPanel>
