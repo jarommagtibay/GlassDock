@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Threading;
 using System.Windows;
+using System.Windows.Interop;
 using System.Windows.Threading;
 using GlassDock.Core;
 using GlassDock.Models;
@@ -11,8 +13,13 @@ namespace GlassDock;
 public partial class App : Application
 {
     private const string SingleInstanceMutexName = @"Local\GlassDock.SingleInstance.v1";
+    private const string OpenSettingsEventName = @"Local\GlassDock.OpenSettings.v1";
 
     private Mutex? _instanceMutex;
+    private EventWaitHandle? _openSettingsEvent;
+    private ManualResetEventSlim? _shutdownSignal;
+    private Thread? _ipcListenerThread;
+
     private DockConfig? _config;
     private ConfigService? _configService;
     private SettingsService? _settingsService;
@@ -20,20 +27,41 @@ public partial class App : Application
     private IconCacheService? _iconCacheService;
     private TrayIconService? _trayIconService;
     private DockWindow? _primaryDock;
+    private SettingsWindow? _settingsWindow;
     private readonly List<DockWindow> _secondaryDocks = [];
 
     public SettingsService? SettingsService => _settingsService;
+    public DockWindow? PrimaryDock => _primaryDock;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-
         RegisterExceptionHandlers();
+
+        // Allow brief grace period if launched via Tray -> Restart while previous instance exits
+        if (e.Args.Any(a => a.Equals("--restarting", StringComparison.OrdinalIgnoreCase)))
+        {
+            await Task.Delay(450);
+        }
 
         _instanceMutex = new Mutex(true, SingleInstanceMutexName, out bool isFirstInstance);
         if (!isFirstInstance)
         {
-            Logger.Info("GlassDock is already running; exiting duplicate instance.");
+            // Signal the running instance to open Settings and bring it to front!
+            try
+            {
+                if (EventWaitHandle.TryOpenExisting(OpenSettingsEventName, out var existingEvent))
+                {
+                    existingEvent.Set();
+                    existingEvent.Dispose();
+                    Logger.Info("Signaled running GlassDock instance to open Settings.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"Could not signal existing GlassDock instance: {ex.Message}");
+            }
+
             Shutdown(0);
             return;
         }
@@ -76,13 +104,11 @@ public partial class App : Application
 #endif
             Logger.Info($"Starting GlassDock (OS: {Environment.OSVersion.Version}, AcrylicSupported: {WindowBackdropHelper.IsAcrylicSupported})");
 
+            StartSingleInstanceIpcListener();
+
             _configService = new ConfigService();
             _settingsService = new SettingsService();
             _config = await _settingsService.LoadAsync();
-            if (_settingsService.WasRecoveredFromCorruption)
-            {
-                SettingsService.ShowQuietToast("Settings were reset from backup or defaults");
-            }
 
             _themeService = new ThemeService(_config.Appearance);
             _iconCacheService = new IconCacheService();
@@ -90,17 +116,39 @@ public partial class App : Application
             ApplyThemeResources(_themeService.CurrentPalette);
             _themeService.ThemeChanged += OnThemeChanged;
 
-            _primaryDock = new DockWindow(_config, _configService, _themeService, _iconCacheService, monitorIndex: 0, isPrimaryInstance: true);
-            MainWindow = _primaryDock;
-            ShutdownMode = ShutdownMode.OnMainWindowClose;
-
-            _primaryDock.Show();
-            SyncMonitorDocks();
-
+            // Always initialize System Tray icon BEFORE dock so tray & Settings work even if dock fails!
             _trayIconService = new TrayIconService(
-                onOpenSettings: () => Dispatcher.BeginInvoke(() => _primaryDock?.OpenSettingsWindow()),
+                onOpenSettings: () => Dispatcher.BeginInvoke(() => OpenSettingsWindow()),
                 onReload: () => Dispatcher.BeginInvoke(() => RefreshAllDocksFromSettings("All")),
+                onRestart: () => Dispatcher.BeginInvoke(RestartApplication),
                 onExit: () => Dispatcher.BeginInvoke(() => Shutdown(0)));
+
+            // Isolate dock startup so Settings and Tray still work if dock throws
+            try
+            {
+                _primaryDock = new DockWindow(_config, _configService, _themeService, _iconCacheService, monitorIndex: 0, isPrimaryInstance: true);
+                MainWindow = _primaryDock;
+                ShutdownMode = ShutdownMode.OnMainWindowClose;
+                _primaryDock.Show();
+                SyncMonitorDocks();
+            }
+            catch (Exception dockEx)
+            {
+                Logger.Error("Dock failed to start; continuing with Tray icon and Settings.", dockEx);
+                ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                OpenSettingsWindow(showWelcomeBanner: true);
+            }
+
+            if (_settingsService.WasRecoveredFromCorruption)
+            {
+                SettingsService.ShowQuietToast("Settings were reset from backup or defaults");
+            }
+
+            // First run (no config file existed): open Settings automatically with calm welcome row
+            if (_settingsService.IsFirstRun)
+            {
+                OpenSettingsWindow(showWelcomeBanner: true);
+            }
         }
         catch (Exception ex)
         {
@@ -109,31 +157,124 @@ public partial class App : Application
         }
     }
 
-    public void SyncMonitorDocks()
+    private void StartSingleInstanceIpcListener()
     {
-        if (_config is null || _configService is null || _themeService is null || _iconCacheService is null)
+        try
         {
+            _openSettingsEvent = new EventWaitHandle(false, EventResetMode.AutoReset, OpenSettingsEventName);
+            _shutdownSignal = new ManualResetEventSlim(false);
+            WaitHandle[] handles = [_openSettingsEvent, _shutdownSignal.WaitHandle];
+
+            _ipcListenerThread = new Thread(() =>
+            {
+                while (true)
+                {
+                    int idx = WaitHandle.WaitAny(handles);
+                    if (idx == 0)
+                    {
+                        Dispatcher.BeginInvoke(() => OpenSettingsWindow());
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+            })
+            {
+                Name = "GlassDock.SingleInstance.IPC",
+                IsBackground = true
+            };
+            _ipcListenerThread.Start();
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"Could not start single-instance IPC listener: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Opens or focuses the single GlassDock Settings window, working even if the dock is hidden or failed.
+    /// </summary>
+    public void OpenSettingsWindow(string? editItemId = null, bool showWelcomeBanner = false)
+    {
+        if (_settingsService is null || _iconCacheService is null) return;
+
+        if (_settingsWindow is not null && _settingsWindow.IsLoaded)
+        {
+            if (_settingsWindow.WindowState == WindowState.Minimized)
+            {
+                _settingsWindow.WindowState = WindowState.Normal;
+            }
+            _settingsWindow.Show();
+            _settingsWindow.Activate();
+            var hwnd = new WindowInteropHelper(_settingsWindow).Handle;
+            if (hwnd != IntPtr.Zero) RunningAppsService.FocusWindow(hwnd);
+
+            if (!string.IsNullOrWhiteSpace(editItemId))
+            {
+                _settingsWindow.FocusAndEditItem(editItemId);
+            }
             return;
         }
 
-        // Always close existing secondary docks before reconciling
+        IReadOnlyList<WidgetDescriptor> widgets = _primaryDock?.AvailableWidgets ?? [];
+        _settingsWindow = new SettingsWindow(
+            _settingsService,
+            _iconCacheService,
+            widgets,
+            category => RefreshAllDocksFromSettings(category),
+            showWelcomeBanner);
+
+        _settingsWindow.Closed += (_, _) => _settingsWindow = null;
+        _settingsWindow.Show();
+        _settingsWindow.Activate();
+
+        var newHwnd = new WindowInteropHelper(_settingsWindow).Handle;
+        if (newHwnd != IntPtr.Zero) RunningAppsService.FocusWindow(newHwnd);
+
+        if (!string.IsNullOrWhiteSpace(editItemId))
+        {
+            _settingsWindow.FocusAndEditItem(editItemId);
+        }
+    }
+
+    public void RestartApplication()
+    {
+        try
+        {
+            string? exe = Environment.ProcessPath;
+            PerformEmergencyCleanup();
+            if (!string.IsNullOrWhiteSpace(exe))
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = exe,
+                    Arguments = "--restarting",
+                    UseShellExecute = true
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Error("Failed restarting GlassDock.", ex);
+        }
+        finally
+        {
+            Shutdown(0);
+        }
+    }
+
+    public void SyncMonitorDocks()
+    {
+        if (_config is null || _configService is null || _themeService is null || _iconCacheService is null) return;
+
         foreach (var sec in _secondaryDocks)
         {
-            try
-            {
-                if (sec.IsLoaded) sec.Close();
-            }
-            catch
-            {
-                // Ignore.
-            }
+            try { if (sec.IsLoaded) sec.Close(); } catch { }
         }
         _secondaryDocks.Clear();
 
-        if (!_config.Behavior.ShowOnAllMonitors)
-        {
-            return;
-        }
+        if (!_config.Behavior.ShowOnAllMonitors) return;
 
         var monitors = MonitorHelper.GetAllMonitors();
         for (int i = 1; i < monitors.Count; i++)
@@ -182,14 +323,8 @@ public partial class App : Application
 
     private void OnThemeChanged(object? sender, DockThemePalette palette)
     {
-        if (Dispatcher.CheckAccess())
-        {
-            ApplyThemeResources(palette);
-        }
-        else
-        {
-            Dispatcher.BeginInvoke(() => ApplyThemeResources(palette));
-        }
+        if (Dispatcher.CheckAccess()) ApplyThemeResources(palette);
+        else Dispatcher.BeginInvoke(() => ApplyThemeResources(palette));
     }
 
     private void ApplyThemeResources(DockThemePalette palette)
@@ -206,20 +341,12 @@ public partial class App : Application
         TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
     }
 
-    private void OnProcessExit(object? sender, EventArgs e)
-    {
-        PerformEmergencyCleanup();
-    }
-
-    private void OnSessionEnding(object sender, SessionEndingCancelEventArgs e)
-    {
-        PerformEmergencyCleanup();
-    }
+    private void OnProcessExit(object? sender, EventArgs e) => PerformEmergencyCleanup();
+    private void OnSessionEnding(object sender, SessionEndingCancelEventArgs e) => PerformEmergencyCleanup();
 
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
         Logger.Error("Unhandled UI dispatcher exception.", e.Exception);
-        // Keep dock alive for non-fatal UI glitches; Stage 4 will also ensure taskbar restoration on crash.
         e.Handled = true;
     }
 
@@ -246,24 +373,24 @@ public partial class App : Application
     {
         foreach (var sec in _secondaryDocks)
         {
-            try
-            {
-                if (sec.IsLoaded) sec.Close();
-            }
-            catch
-            {
-                // Ignore.
-            }
+            try { if (sec.IsLoaded) sec.Close(); } catch { }
         }
         _secondaryDocks.Clear();
 
-        PerformEmergencyCleanup();
-        _trayIconService?.Dispose();
-
-        if (_settingsService is not null)
+        if (_settingsWindow is not null && _settingsWindow.IsLoaded)
         {
-            _settingsService.Dispose();
+            try { _settingsWindow.Close(); } catch { }
         }
+
+        PerformEmergencyCleanup();
+
+        _shutdownSignal?.Set();
+        _ipcListenerThread?.Join(TimeSpan.FromMilliseconds(300));
+        _openSettingsEvent?.Dispose();
+        _shutdownSignal?.Dispose();
+
+        _trayIconService?.Dispose();
+        _settingsService?.Dispose();
 
         if (_themeService is not null)
         {
@@ -275,14 +402,7 @@ public partial class App : Application
 
         if (_instanceMutex is not null)
         {
-            try
-            {
-                _instanceMutex.ReleaseMutex();
-            }
-            catch
-            {
-                // Ignore if not owned.
-            }
+            try { _instanceMutex.ReleaseMutex(); } catch { }
             _instanceMutex.Dispose();
         }
 

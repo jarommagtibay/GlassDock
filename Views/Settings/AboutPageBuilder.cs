@@ -43,7 +43,7 @@ internal static class AboutPageBuilder
         };
         sub.SetResourceReference(FrameworkElement.StyleProperty, "GlassCaptionTextStyle");
 
-        var openFolderBtn = new Button { Content = "Open Config Folder", HorizontalAlignment = HorizontalAlignment.Left, FontSize = 12 };
+        var openFolderBtn = new Button { Content = "Open Config Folder", HorizontalAlignment = HorizontalAlignment.Left, FontSize = 12, Margin = new Thickness(0, 0, 8, 0) };
         openFolderBtn.SetResourceReference(FrameworkElement.StyleProperty, "GlassSecondaryButtonStyle");
         openFolderBtn.Click += (_, _) =>
         {
@@ -57,9 +57,17 @@ internal static class AboutPageBuilder
             }
         };
 
+        var diagBtn = new Button { Content = "Diagnostics", HorizontalAlignment = HorizontalAlignment.Left, FontSize = 12 };
+        diagBtn.SetResourceReference(FrameworkElement.StyleProperty, "GlassSecondaryButtonStyle");
+        diagBtn.Click += (_, _) => host.ShowOverlay(DiagnosticsOverlayBuilder.Build(host));
+
+        var cardBtns = new StackPanel { Orientation = Orientation.Horizontal };
+        cardBtns.Children.Add(openFolderBtn);
+        cardBtns.Children.Add(diagBtn);
+
         cardStack.Children.Add(ver);
         cardStack.Children.Add(sub);
-        cardStack.Children.Add(openFolderBtn);
+        cardStack.Children.Add(cardBtns);
         card.Child = cardStack;
         stack.Children.Add(card);
 

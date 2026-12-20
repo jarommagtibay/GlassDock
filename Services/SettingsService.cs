@@ -37,6 +37,7 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
     public string BackupFilePath { get; } = Path.Combine(Logger.AppDataDirectory, "config.backup.json");
 
     public DockConfig Current { get; private set; } = ConfigService.CreateDefaultConfigStatic();
+    public bool IsFirstRun { get; private set; }
     public bool WasRecoveredFromCorruption { get; private set; }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -45,6 +46,7 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
     public async Task<DockConfig> LoadAsync(CancellationToken cancellationToken = default)
     {
         WasRecoveredFromCorruption = false;
+        IsFirstRun = !File.Exists(ConfigFilePath);
 
         // 1. Primary config.json
         if (File.Exists(ConfigFilePath))
@@ -351,34 +353,68 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
 
         if (config.SchemaVersion < DockConfig.CurrentSchemaVersion)
         {
-            // v1 -> v2 migration: infer item types, default visibility, accent sync, glass style
-            foreach (var app in config.PinnedApps)
+            if (config.SchemaVersion < 2)
             {
-                app.Visible = true;
-                app.Type = InferItemType(app.TargetPath, app.IsUwp);
-            }
+                foreach (var app in config.PinnedApps)
+                {
+                    app.Visible = true;
+                    app.Type = InferItemType(app.TargetPath, app.IsUwp);
+                }
 
-            config.Appearance.GlassStyle = config.Appearance.GlassQuality switch
-            {
-                GlassQuality.Low => GlassStyleMode.Solid,
-                GlassQuality.Medium => GlassStyleMode.Frosted,
-                _ => GlassStyleMode.Frosted
-            };
+                config.Appearance.GlassStyle = config.Appearance.GlassQuality switch
+                {
+                    GlassQuality.Low => GlassStyleMode.Solid,
+                    _ => GlassStyleMode.Frosted
+                };
 
-            if (string.IsNullOrWhiteSpace(config.Appearance.CustomAccentHex))
-            {
-                config.Appearance.MatchWindowsAccent = true;
-                config.Appearance.CustomAccentHex = "#0A84FF";
-            }
+                if (string.IsNullOrWhiteSpace(config.Appearance.CustomAccentHex))
+                {
+                    config.Appearance.MatchWindowsAccent = true;
+                    config.Appearance.CustomAccentHex = "#0A84FF";
+                }
 
-            if (string.IsNullOrWhiteSpace(config.Behavior.SettingsHotkey))
-            {
-                config.Behavior.SettingsHotkey = "Ctrl+Alt+D";
+                if (string.IsNullOrWhiteSpace(config.Behavior.SettingsHotkey))
+                {
+                    config.Behavior.SettingsHotkey = "Ctrl+Alt+D";
+                }
             }
 
             config.SchemaVersion = DockConfig.CurrentSchemaVersion;
             migrated = true;
-            Logger.Info("Migrated config.json from schema v1 to v2.");
+        }
+
+        // Strict config cleanup: drop any auto-seeded entries missing source == "user" and remove duplicates
+        int removedAuto = 0;
+        int removedDupes = 0;
+        var seenTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var cleaned = new List<PinnedAppConfig>(config.PinnedApps.Count);
+
+        foreach (var item in config.PinnedApps)
+        {
+            if (!string.Equals(item.Source, "user", StringComparison.OrdinalIgnoreCase))
+            {
+                removedAuto++;
+                continue;
+            }
+
+            string normTarget = (item.TargetPath ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(normTarget) || !seenTargets.Add(normTarget))
+            {
+                removedDupes++;
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(item.Id)) item.Id = Guid.NewGuid().ToString("N");
+            item.Name ??= string.Empty;
+            item.TargetPath = normTarget;
+            cleaned.Add(item);
+        }
+
+        if (removedAuto > 0 || removedDupes > 0)
+        {
+            config.PinnedApps = cleaned;
+            migrated = true;
+            Logger.Info($"Config cleanup: removed {removedAuto} auto-seeded item(s) and {removedDupes} duplicate(s).");
         }
 
         // Strict min/max validation

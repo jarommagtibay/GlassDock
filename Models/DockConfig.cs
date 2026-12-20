@@ -47,7 +47,7 @@ public enum DockItemType
 
 public sealed class DockConfig
 {
-    public const int CurrentSchemaVersion = 2;
+    public const int CurrentSchemaVersion = 3;
 
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
     public AppearanceConfig Appearance { get; set; } = new();
@@ -120,5 +120,6 @@ public sealed class PinnedAppConfig
     public bool RunAsAdmin { get; set; }
     public bool OpenNewInstance { get; set; }
     public bool Visible { get; set; } = true;
+    public string Source { get; set; } = string.Empty; // Must be "user" to survive auto-seed cleanup
     public bool IsUwp { get; set; } // Kept for v1 config migration compatibility
 }

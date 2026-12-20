@@ -33,14 +33,7 @@ public sealed class ConfigService
 
             string json = await File.ReadAllTextAsync(ConfigFilePath, cancellationToken).ConfigureAwait(false);
             var config = JsonSerializer.Deserialize<DockConfig>(json, JsonOptions) ?? CreateDefaultConfig();
-
             Sanitize(config);
-
-            if (config.PinnedApps.Count == 0)
-            {
-                config.PinnedApps = CreateDefaultPinnedApps();
-            }
-
             return config;
         }
         catch (Exception ex)
@@ -121,79 +114,9 @@ public sealed class ConfigService
             LaunchAtStartup = false,
             SettingsHotkey = "Ctrl+Alt+D"
         },
-        PinnedApps = CreateDefaultPinnedApps(),
-        EnabledWidgets = ["clock", "media", "quicksettings", "weather", "notes", "clipboard", "pomodoro", "sysmon"]
+        PinnedApps = [],
+        EnabledWidgets = ["clock", "media"]
     };
 
-    private static List<PinnedAppConfig> CreateDefaultPinnedApps()
-    {
-        string windir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-        string system32 = Environment.GetFolderPath(Environment.SpecialFolder.System);
-        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-
-        string edgePath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
-            "Microsoft", "Edge", "Application", "msedge.exe");
-
-        if (!File.Exists(edgePath))
-        {
-            edgePath = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                "Microsoft", "Edge", "Application", "msedge.exe");
-        }
-
-        string terminalPath = Path.Combine(localAppData, "Microsoft", "WindowsApps", "wt.exe");
-        if (!File.Exists(terminalPath))
-        {
-            terminalPath = Path.Combine(system32, "cmd.exe");
-        }
-
-        string settingsIconPath = Path.Combine(windir, "ImmersiveControlPanel", "SystemSettings.exe");
-
-        var apps = new List<PinnedAppConfig>
-        {
-            new()
-            {
-                Id = "explorer",
-                Name = "File Explorer",
-                TargetPath = Path.Combine(windir, "explorer.exe")
-            },
-            new()
-            {
-                Id = "edge",
-                Name = "Microsoft Edge",
-                TargetPath = edgePath
-            },
-            new()
-            {
-                Id = "terminal",
-                Name = File.Exists(Path.Combine(localAppData, "Microsoft", "WindowsApps", "wt.exe"))
-                    ? "Terminal"
-                    : "Command Prompt",
-                TargetPath = terminalPath
-            },
-            new()
-            {
-                Id = "notepad",
-                Name = "Notepad",
-                TargetPath = Path.Combine(system32, "notepad.exe")
-            },
-            new()
-            {
-                Id = "calculator",
-                Name = "Calculator",
-                TargetPath = Path.Combine(system32, "calc.exe")
-            },
-            new()
-            {
-                Id = "settings",
-                Name = "Settings",
-                TargetPath = "shell:AppsFolder\\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
-                IconPath = File.Exists(settingsIconPath) ? settingsIconPath : null,
-                IsUwp = true
-            }
-        };
-
-        return apps;
-    }
+    private static List<PinnedAppConfig> CreateDefaultPinnedApps() => [];
 }

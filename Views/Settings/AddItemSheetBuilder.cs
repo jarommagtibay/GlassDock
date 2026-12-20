@@ -281,7 +281,8 @@ internal static class AddItemSheetBuilder
                 TargetPath = target,
                 Arguments = string.IsNullOrWhiteSpace(argsBox.Text) ? null : argsBox.Text.Trim(),
                 RunAsAdmin = adminToggle.IsChecked == true,
-                Visible = true
+                Visible = true,
+                Source = "user"
             }))
             {
                 host.CloseOverlay();
@@ -340,7 +341,8 @@ internal static class AddItemSheetBuilder
                 TargetPath = entry.TargetPath,
                 CustomIcon = entry.CustomGlyph,
                 IsUwp = entry.Type == DockItemType.StoreApp,
-                Visible = true
+                Visible = true,
+                Source = "user"
             };
 
             if (TryAddOrHighlightDuplicate(host, cfg))

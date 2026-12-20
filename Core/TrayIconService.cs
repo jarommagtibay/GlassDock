@@ -12,20 +12,23 @@ public sealed class TrayIconService : IDisposable
     private const uint TrayIconId = 1;
     private const uint CmdSettings = 1001;
     private const uint CmdReload = 1002;
-    private const uint CmdExit = 1003;
+    private const uint CmdRestart = 1003;
+    private const uint CmdExit = 1004;
 
     private readonly Action _onOpenSettings;
     private readonly Action _onReload;
+    private readonly Action _onRestart;
     private readonly Action _onExit;
 
     private HwndSource? _messageWindow;
     private bool _added;
     private bool _disposed;
 
-    public TrayIconService(Action onOpenSettings, Action onReload, Action onExit)
+    public TrayIconService(Action onOpenSettings, Action onReload, Action onRestart, Action onExit)
     {
         _onOpenSettings = onOpenSettings;
         _onReload = onReload;
+        _onRestart = onRestart;
         _onExit = onExit;
 
         Initialize();
@@ -96,9 +99,10 @@ public sealed class TrayIconService : IDisposable
         try
         {
             NativeMethods.AppendMenu(menu, NativeMethods.MF_STRING, new UIntPtr(CmdSettings), "Settings...");
-            NativeMethods.AppendMenu(menu, NativeMethods.MF_STRING, new UIntPtr(CmdReload), "Reload Dock");
+            NativeMethods.AppendMenu(menu, NativeMethods.MF_STRING, new UIntPtr(CmdReload), "Reload");
+            NativeMethods.AppendMenu(menu, NativeMethods.MF_STRING, new UIntPtr(CmdRestart), "Restart");
             NativeMethods.AppendMenu(menu, NativeMethods.MF_SEPARATOR, UIntPtr.Zero, null);
-            NativeMethods.AppendMenu(menu, NativeMethods.MF_STRING, new UIntPtr(CmdExit), "Exit GlassDock");
+            NativeMethods.AppendMenu(menu, NativeMethods.MF_STRING, new UIntPtr(CmdExit), "Exit");
 
             NativeMethods.GetCursorPos(out var pt);
             NativeMethods.SetForegroundWindow(hwnd);
@@ -119,6 +123,9 @@ public sealed class TrayIconService : IDisposable
                     break;
                 case CmdReload:
                     _onReload();
+                    break;
+                case CmdRestart:
+                    _onRestart();
                     break;
                 case CmdExit:
                     _onExit();

@@ -24,9 +24,55 @@ internal static class ItemsPageBuilder
     public static UIElement Build(SettingsWindow host)
     {
         var root = new Grid();
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Optional welcome row
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Header
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Search
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // List
+
+        if (host.ShowWelcomeBanner)
+        {
+            var welcome = new Border
+            {
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(12, 9, 12, 9),
+                Margin = new Thickness(0, 0, 0, 12)
+            };
+            welcome.SetResourceReference(Border.BackgroundProperty, "AccentSubtleBrush");
+
+            var wGrid = new Grid();
+            wGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            wGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var wText = new TextBlock
+            {
+                Text = "Add the apps you want in your dock",
+                FontSize = 12.5,
+                FontWeight = FontWeights.Medium,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            wText.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+
+            var dismissBtn = new Button
+            {
+                Content = "Got it",
+                Padding = new Thickness(10, 3, 10, 3),
+                FontSize = 11.5
+            };
+            dismissBtn.SetResourceReference(FrameworkElement.StyleProperty, "GlassSecondaryButtonStyle");
+            dismissBtn.Click += (_, _) =>
+            {
+                host.ShowWelcomeBanner = false;
+                welcome.Visibility = Visibility.Collapsed;
+            };
+
+            Grid.SetColumn(wText, 0);
+            Grid.SetColumn(dismissBtn, 1);
+            wGrid.Children.Add(wText);
+            wGrid.Children.Add(dismissBtn);
+            welcome.Child = wGrid;
+            Grid.SetRow(welcome, 0);
+            root.Children.Add(welcome);
+        }
 
         // Header: "Dock items" + "Add item" button
         var headerGrid = new Grid { Margin = new Thickness(0, 0, 0, 12) };
@@ -45,7 +91,7 @@ internal static class ItemsPageBuilder
         Grid.SetColumn(addBtn, 1);
         headerGrid.Children.Add(title);
         headerGrid.Children.Add(addBtn);
-        Grid.SetRow(headerGrid, 0);
+        Grid.SetRow(headerGrid, 1);
         root.Children.Add(headerGrid);
 
         // Small quiet search box
@@ -98,7 +144,7 @@ internal static class ItemsPageBuilder
         searchGrid.Children.Add(searchBox);
         searchGrid.Children.Add(placeholder);
         searchBorder.Child = searchGrid;
-        Grid.SetRow(searchBorder, 1);
+        Grid.SetRow(searchBorder, 2);
         root.Children.Add(searchBorder);
 
         // Scrollable items list (never more than ~7-8 rows visible without smooth thin scrollbar)
@@ -109,7 +155,7 @@ internal static class ItemsPageBuilder
         };
         var listPanel = new StackPanel();
         scroll.Content = listPanel;
-        Grid.SetRow(scroll, 2);
+        Grid.SetRow(scroll, 3);
         root.Children.Add(scroll);
 
         void RenderRows()
@@ -371,6 +417,7 @@ internal static class ItemsPageBuilder
                     RunAsAdmin = item.RunAsAdmin,
                     OpenNewInstance = item.OpenNewInstance,
                     Visible = item.Visible,
+                    Source = "user",
                     IsUwp = item.IsUwp
                 };
                 list.Insert(idx >= 0 ? idx + 1 : list.Count, clone);

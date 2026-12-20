@@ -12,7 +12,15 @@ public enum DockItemKind
     Widget
 }
 
-public sealed record AppWindowEntry(IntPtr Handle, string Title, bool IsFocused);
+public sealed record AppWindowEntry(
+    IntPtr Handle,
+    string Title,
+    bool IsFocused,
+    string ClassName = "",
+    string ProcessName = "",
+    int Width = 0,
+    int Height = 0,
+    string PassedRules = "");
 
 public sealed class DockItemModel : INotifyPropertyChanged
 {

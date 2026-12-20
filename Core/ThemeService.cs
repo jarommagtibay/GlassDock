@@ -25,6 +25,9 @@ public sealed class DockThemePalette
     public required Brush GlassTintBrush { get; init; }
     public required Brush GlassSaturationLiftBrush { get; init; }
     public required Brush GlassSpecularBorderBrush { get; init; }
+    public required Brush GlassOuterRimBrush { get; init; }
+    public required Brush GlassLensLineBrush { get; init; }
+    public required Brush GlassSpecularArcBrush { get; init; }
     public required Brush GlassInnerGlowBrush { get; init; }
     public required Brush GlassTopSheenBrush { get; init; }
     public required double GlassNoiseOpacity { get; init; }
@@ -277,6 +280,44 @@ public sealed class ThemeService : IDisposable
             new Point(0, 1));
         sheen.Freeze();
 
+        // Refraction-like double lens rim (subtle dark outer edge + luminous inner gradient lens line)
+        var outerRim = FreezeBrush(isDark
+            ? Color.FromArgb(0x3D, 0x00, 0x00, 0x00)
+            : Color.FromArgb(0x1C, 0x00, 0x00, 0x00));
+
+        var lensLine = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0),
+            EndPoint = new Point(1, 0)
+        };
+        if (isDark)
+        {
+            lensLine.GradientStops.Add(new GradientStop(Color.FromArgb(0x05, 0xFF, 0xFF, 0xFF), 0.0));
+            lensLine.GradientStops.Add(new GradientStop(Color.FromArgb(0x52, 0xFF, 0xFF, 0xFF), 0.28));
+            lensLine.GradientStops.Add(new GradientStop(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF), 0.65));
+            lensLine.GradientStops.Add(new GradientStop(Color.FromArgb(0x05, 0xFF, 0xFF, 0xFF), 1.0));
+        }
+        else
+        {
+            lensLine.GradientStops.Add(new GradientStop(Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF), 0.0));
+            lensLine.GradientStops.Add(new GradientStop(Color.FromArgb(0xA8, 0xFF, 0xFF, 0xFF), 0.28));
+            lensLine.GradientStops.Add(new GradientStop(Color.FromArgb(0x50, 0xFF, 0xFF, 0xFF), 0.65));
+            lensLine.GradientStops.Add(new GradientStop(Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF), 1.0));
+        }
+        lensLine.Freeze();
+
+        var specularArc = new RadialGradientBrush
+        {
+            GradientOrigin = new Point(0.5, 0.15),
+            Center = new Point(0.5, 0.15),
+            RadiusX = 0.52,
+            RadiusY = 0.85
+        };
+        specularArc.GradientStops.Add(new GradientStop(Color.FromArgb(isDark ? (byte)0x5C : (byte)0x96, 0xFF, 0xFF, 0xFF), 0.0));
+        specularArc.GradientStops.Add(new GradientStop(Color.FromArgb(isDark ? (byte)0x1E : (byte)0x38, 0xFF, 0xFF, 0xFF), 0.45));
+        specularArc.GradientStops.Add(new GradientStop(Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 1.0));
+        specularArc.Freeze();
+
         return new DockThemePalette
         {
             IsDarkMode = isDark,
@@ -287,6 +328,9 @@ public sealed class ThemeService : IDisposable
             GlassTintBrush = tintBrush,
             GlassSaturationLiftBrush = satLift,
             GlassSpecularBorderBrush = specular,
+            GlassOuterRimBrush = outerRim,
+            GlassLensLineBrush = lensLine,
+            GlassSpecularArcBrush = specularArc,
             GlassInnerGlowBrush = FreezeBrush(Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF)), // White 8%
             GlassTopSheenBrush = sheen,
             GlassNoiseOpacity = quality == GlassQuality.Low ? 0.015 : 0.035,
@@ -327,6 +371,9 @@ public sealed class ThemeService : IDisposable
             GlassTintBrush = windowBg,
             GlassSaturationLiftBrush = clear,
             GlassSpecularBorderBrush = border,
+            GlassOuterRimBrush = clear,
+            GlassLensLineBrush = clear,
+            GlassSpecularArcBrush = clear,
             GlassInnerGlowBrush = clear,
             GlassTopSheenBrush = clear,
             GlassNoiseOpacity = 0.0,
@@ -358,6 +405,9 @@ public sealed class ThemeService : IDisposable
         resources["GlassTintBrush"] = palette.GlassTintBrush;
         resources["GlassSaturationLiftBrush"] = palette.GlassSaturationLiftBrush;
         resources["GlassSpecularBorderBrush"] = palette.GlassSpecularBorderBrush;
+        resources["GlassOuterRimBrush"] = palette.GlassOuterRimBrush;
+        resources["GlassLensLineBrush"] = palette.GlassLensLineBrush;
+        resources["GlassSpecularArcBrush"] = palette.GlassSpecularArcBrush;
         resources["GlassInnerGlowBrush"] = palette.GlassInnerGlowBrush;
         resources["GlassTopSheenBrush"] = palette.GlassTopSheenBrush;
         resources["GlassNoiseOpacity"] = palette.GlassNoiseOpacity;

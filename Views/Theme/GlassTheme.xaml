@@ -65,6 +65,21 @@
         <GradientStop Color="#38FFFFFF" Offset="1" />
     </LinearGradientBrush>
 
+    <SolidColorBrush x:Key="GlassOuterRimBrush" Color="#3D000000" />
+
+    <LinearGradientBrush x:Key="GlassLensLineBrush" StartPoint="0,0" EndPoint="1,0">
+        <GradientStop Color="#05FFFFFF" Offset="0" />
+        <GradientStop Color="#52FFFFFF" Offset="0.28" />
+        <GradientStop Color="#28FFFFFF" Offset="0.65" />
+        <GradientStop Color="#05FFFFFF" Offset="1" />
+    </LinearGradientBrush>
+
+    <RadialGradientBrush x:Key="GlassSpecularArcBrush" GradientOrigin="0.5,0.15" Center="0.5,0.15" RadiusX="0.52" RadiusY="0.85">
+        <GradientStop Color="#5CFFFFFF" Offset="0" />
+        <GradientStop Color="#1EFFFFFF" Offset="0.45" />
+        <GradientStop Color="#00FFFFFF" Offset="1" />
+    </RadialGradientBrush>
+
     <SolidColorBrush x:Key="GlassInnerGlowBrush" Color="#14FFFFFF" />
 
     <LinearGradientBrush x:Key="GlassTopSheenBrush" StartPoint="0,0" EndPoint="0,1">

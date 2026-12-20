@@ -1,31 +1,68 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using System.Windows.Media.Effects;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
+using GlassDock.Core;
 
 namespace GlassDock.Views.Controls;
 
 /// <summary>
 /// Reusable "Liquid Glass" surface container used across the dock, widget popups,
 /// tooltips, Quick Launcher, Settings window, and StyleGallery.
-/// Stacks all 8 frosted glass layers cleanly with frozen noise texture and interior-clipped
-/// dual GPU-cached shadows (32px ambient + 6px contact) so shadows never darken translucent glass.
+/// - Tier A (Frosted): 8-layer glass + refractive double lens rim (dark outer edge + luminous inner lens line)
+///   + cursor-reactive specular highlight arc (spring-eased, max 6px shift, 0% CPU when idle).
+/// - Tier B (Clear / Liquid Glass): Optional real-time refracted backdrop layer powered by
+///   LiquidGlassShaderEffect (ps_3_0 SDF edge refraction, chromatic aberration, 300ms adaptive tint).
 /// </summary>
 [TemplatePart(Name = PartShadowClipHost, Type = typeof(Grid))]
 [TemplatePart(Name = PartSurfaceHost, Type = typeof(Grid))]
 [TemplatePart(Name = PartContentClipHost, Type = typeof(Grid))]
+[TemplatePart(Name = PartLiquidClipHost, Type = typeof(Grid))]
+[TemplatePart(Name = PartLiquidBackdropImage, Type = typeof(Image))]
+[TemplatePart(Name = PartTintLayer, Type = typeof(Border))]
+[TemplatePart(Name = PartSpecularClipHost, Type = typeof(Grid))]
+[TemplatePart(Name = PartSpecularArc, Type = typeof(Border))]
 public sealed class GlassPanel : ContentControl
 {
     private const string PartShadowClipHost = "PART_ShadowClipHost";
     private const string PartSurfaceHost = "PART_SurfaceHost";
     private const string PartContentClipHost = "PART_ContentClipHost";
+    private const string PartLiquidClipHost = "PART_LiquidClipHost";
+    private const string PartLiquidBackdropImage = "PART_LiquidBackdropImage";
+    private const string PartTintLayer = "PART_TintLayer";
+    private const string PartSpecularClipHost = "PART_SpecularClipHost";
+    private const string PartSpecularArc = "PART_SpecularArc";
 
     private static readonly ImageBrush FrozenNoiseBrush = CreateFrozenNoiseBrush();
 
     private Grid? _shadowClipHost;
     private Grid? _surfaceHost;
     private Grid? _contentClipHost;
+    private Grid? _liquidClipHost;
+    private Image? _liquidBackdropImage;
+    private Border? _tintLayer;
+    private Grid? _specularClipHost;
+    private Border? _specularArc;
+    private TranslateTransform? _specularTranslate;
+
+    // Tier B shader state (null in Tier A -> zero GPU shader cost)
+    private LiquidGlassShaderEffect? _liquidEffect;
+    private Color _lastShaderTint;
+    private bool _liquidGlassActive;
+
+    // Specular highlight spring state (idle-stopped -> 0% CPU when mouse is not moving)
+    private bool _specularActive;
+    private double _targetSpecX;
+    private double _targetSpecY;
+    private double _currentSpecX;
+    private double _currentSpecY;
+    private double _velSpecX;
+    private double _velSpecY;
+    private double _targetSpecOpacity;
+    private double _currentSpecOpacity;
+    private bool _specularHooked;
+    private long _lastSpecTick;
 
     static GlassPanel()
     {
@@ -49,6 +86,13 @@ public sealed class GlassPanel : ContentControl
             typeof(CornerRadius),
             typeof(GlassPanel),
             new PropertyMetadata(new CornerRadius(19)));
+
+    public static readonly DependencyProperty OuterCornerRadiusProperty =
+        DependencyProperty.Register(
+            nameof(OuterCornerRadius),
+            typeof(CornerRadius),
+            typeof(GlassPanel),
+            new PropertyMetadata(new CornerRadius(21)));
 
     public static readonly DependencyProperty ShowShadowProperty =
         DependencyProperty.Register(
@@ -90,6 +134,12 @@ public sealed class GlassPanel : ContentControl
         private set => SetValue(InnerCornerRadiusProperty, value);
     }
 
+    public CornerRadius OuterCornerRadius
+    {
+        get => (CornerRadius)GetValue(OuterCornerRadiusProperty);
+        private set => SetValue(OuterCornerRadiusProperty, value);
+    }
+
     public bool ShowShadow
     {
         get => (bool)GetValue(ShowShadowProperty);
@@ -114,12 +164,19 @@ public sealed class GlassPanel : ContentControl
         set => SetValue(BackdropImageOpacityProperty, value);
     }
 
+    public bool IsLiquidGlassActive => _liquidGlassActive;
+
     public GlassPanel()
     {
         SnapsToDevicePixels = true;
         UseLayoutRounding = true;
-        UpdateInnerCornerRadius();
-        SizeChanged += (_, _) => UpdateClips();
+        UpdateDerivedCornerRadii();
+        SizeChanged += (_, _) =>
+        {
+            UpdateClips();
+            SyncLiquidShaderGeometry();
+        };
+        Unloaded += (_, _) => DetachSpecularLoop();
     }
 
     public override void OnApplyTemplate()
@@ -128,20 +185,320 @@ public sealed class GlassPanel : ContentControl
         _shadowClipHost = GetTemplateChild(PartShadowClipHost) as Grid;
         _surfaceHost = GetTemplateChild(PartSurfaceHost) as Grid;
         _contentClipHost = GetTemplateChild(PartContentClipHost) as Grid;
-        UpdateInnerCornerRadius();
+        _liquidClipHost = GetTemplateChild(PartLiquidClipHost) as Grid;
+        _liquidBackdropImage = GetTemplateChild(PartLiquidBackdropImage) as Image;
+        _tintLayer = GetTemplateChild(PartTintLayer) as Border;
+        _specularClipHost = GetTemplateChild(PartSpecularClipHost) as Grid;
+        _specularArc = GetTemplateChild(PartSpecularArc) as Border;
+
+        if (_specularArc is not null)
+        {
+            _specularTranslate = new TranslateTransform(0, 0);
+            _specularArc.RenderTransform = _specularTranslate;
+        }
+
+        UpdateDerivedCornerRadii();
         UpdateClips();
+
+        if (_liquidGlassActive)
+        {
+            ApplyLiquidEffectVisualState();
+        }
     }
+
+    #region Tier B Liquid Glass Refraction API
+
+    public bool EnableLiquidGlass(double blurStrength, double refractionStrength, bool isDarkMode, double tintStrength)
+    {
+        if (!LiquidGlassShaderEffect.IsSupported) return false;
+
+        try
+        {
+            _liquidEffect ??= new LiquidGlassShaderEffect();
+            _liquidEffect.BlurRadius = Math.Clamp(blurStrength, 0.35, 1.5);
+            _liquidEffect.RefractionStrength = Math.Clamp(refractionStrength, 0.3, 1.5);
+
+            Color initialTint = ComputeAdaptiveShaderTint(null, isDarkMode, tintStrength);
+            _lastShaderTint = initialTint;
+            _liquidEffect.TintColor = initialTint;
+
+            _liquidGlassActive = true;
+            ApplyLiquidEffectVisualState();
+            SyncLiquidShaderGeometry();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"Could not initialize LiquidGlassShaderEffect: {ex.Message}");
+            DisableLiquidGlass();
+            return false;
+        }
+    }
+
+    public void UpdateLiquidBackdrop(BitmapSource frame, Color averageBackdropColor, bool isDarkMode, double blurStrength, double tintStrength)
+    {
+        if (!_liquidGlassActive || _liquidEffect is null || _liquidBackdropImage is null) return;
+
+        if (!ReferenceEquals(_liquidBackdropImage.Source, frame))
+        {
+            _liquidBackdropImage.Source = frame;
+        }
+
+        _liquidEffect.BlurRadius = Math.Clamp(blurStrength, 0.35, 1.5);
+
+        Color nextTint = ComputeAdaptiveShaderTint(averageBackdropColor, isDarkMode, tintStrength);
+        if (ColorDiff(nextTint, _lastShaderTint) >= 14)
+        {
+            _lastShaderTint = nextTint;
+            if (GlassWindowHelper.AreAnimationsEnabled())
+            {
+                var anim = new ColorAnimation(nextTint, TimeSpan.FromMilliseconds(300))
+                {
+                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+                };
+                _liquidEffect.BeginAnimation(LiquidGlassShaderEffect.TintColorProperty, anim);
+            }
+            else
+            {
+                _liquidEffect.BeginAnimation(LiquidGlassShaderEffect.TintColorProperty, null);
+                _liquidEffect.TintColor = nextTint;
+            }
+        }
+    }
+
+    public void DisableLiquidGlass()
+    {
+        _liquidGlassActive = false;
+
+        if (_liquidBackdropImage is not null)
+        {
+            _liquidBackdropImage.Effect = null;
+            _liquidBackdropImage.Source = null;
+        }
+
+        if (_liquidClipHost is not null)
+        {
+            _liquidClipHost.Visibility = Visibility.Collapsed;
+        }
+
+        if (_tintLayer is not null)
+        {
+            _tintLayer.Opacity = 1.0;
+        }
+    }
+
+    private void ApplyLiquidEffectVisualState()
+    {
+        if (_liquidBackdropImage is not null)
+        {
+            _liquidBackdropImage.Effect = _liquidEffect;
+        }
+
+        if (_liquidClipHost is not null)
+        {
+            _liquidClipHost.Visibility = Visibility.Visible;
+        }
+
+        // Let the shader's refracted + adaptively-tinted lens shine cleanly through
+        if (_tintLayer is not null)
+        {
+            _tintLayer.Opacity = 0.24;
+        }
+    }
+
+    private void SyncLiquidShaderGeometry()
+    {
+        if (!_liquidGlassActive || _liquidEffect is null) return;
+        if (ActualWidth <= 0 || ActualHeight <= 0) return;
+
+        _liquidEffect.Resolution = new Size(ActualWidth, ActualHeight);
+        _liquidEffect.CornerRadius = CornerRadius.TopLeft;
+    }
+
+    private static Color ComputeAdaptiveShaderTint(Color? avgBehind, bool isDarkMode, double tintStrength)
+    {
+        double strength = Math.Clamp(tintStrength, 0.5, 1.5);
+        Color baseTint = isDarkMode
+            ? Color.FromArgb((byte)Math.Clamp(Math.Round(0x52 * strength), 0x24, 0x9E), 0x16, 0x18, 0x22)
+            : Color.FromArgb((byte)Math.Clamp(Math.Round(0x46 * strength), 0x1E, 0x8E), 0xF8, 0xFA, 0xFF);
+
+        if (!avgBehind.HasValue) return baseTint;
+
+        // Nudge adaptive tint smoothly toward backdrop luminance so glass never turns muddy
+        Color behind = avgBehind.Value;
+        double behindLuma = (0.299 * behind.R + 0.587 * behind.G + 0.114 * behind.B) / 255.0;
+
+        Color blended = GlassWindowHelper.BlendAdaptiveTint(baseTint, behind, 0.15);
+
+        // If light text is over a very bright wallpaper (or dark text over very dark), deepen alpha slightly
+        byte alpha = blended.A;
+        if (isDarkMode && behindLuma > 0.65)
+        {
+            alpha = (byte)Math.Min(0xB8, alpha + (int)((behindLuma - 0.65) * 90));
+        }
+        else if (!isDarkMode && behindLuma < 0.35)
+        {
+            alpha = (byte)Math.Min(0xB8, alpha + (int)((0.35 - behindLuma) * 95));
+        }
+
+        return Color.FromArgb(alpha, blended.R, blended.G, blended.B);
+    }
+
+    private static int ColorDiff(Color a, Color b) =>
+        Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B) + Math.Abs(a.A - b.A);
+
+    #endregion
+
+    #region Cursor-Reactive Specular Highlight Arc (Spring, Max 6px Shift, 0% Idle CPU)
+
+    /// <summary>
+    /// Updates the soft top-edge specular arc based on pointer position over this panel.
+    /// Shifts smoothly with a critically-damped spring (max ±6px vertical/edge offset) and stops at idle.
+    /// </summary>
+    public void UpdateSpecularPointer(Point localPosition)
+    {
+        if (_specularArc is null || _specularTranslate is null || ActualWidth <= 10 || ActualHeight <= 10) return;
+        if (GlassWindowHelper.IsHighContrastActive) return;
+
+        double normX = Math.Clamp(localPosition.X / ActualWidth, 0.0, 1.0);
+        double normY = Math.Clamp(localPosition.Y / ActualHeight, 0.0, 1.0);
+
+        double arcWidth = Math.Clamp(ActualWidth * 0.42, 110.0, 240.0);
+        if (Math.Abs(_specularArc.Width - arcWidth) > 1.0)
+        {
+            _specularArc.Width = arcWidth;
+        }
+
+        // Anchor along top-left edge and gently follow cursor (clamped inside surface, max ±6px vertical shift)
+        double maxTravelX = Math.Max(0.0, ActualWidth - arcWidth);
+        double desiredX = (normX * maxTravelX * 0.65) + ((normX - 0.5) * 12.0);
+        _targetSpecX = Math.Clamp(desiredX, 0.0, maxTravelX);
+        _targetSpecY = Math.Clamp((normY - 0.5) * 12.0, -6.0, 6.0);
+        _targetSpecOpacity = 0.85;
+
+        if (!_specularActive)
+        {
+            _specularActive = true;
+            _currentSpecX = _targetSpecX;
+            _currentSpecY = _targetSpecY;
+        }
+
+        if (!GlassWindowHelper.AreAnimationsEnabled())
+        {
+            _currentSpecX = _targetSpecX;
+            _currentSpecY = _targetSpecY;
+            _currentSpecOpacity = _targetSpecOpacity;
+            _specularTranslate.X = _currentSpecX;
+            _specularTranslate.Y = _currentSpecY;
+            _specularArc.Opacity = _currentSpecOpacity;
+            return;
+        }
+
+        EnsureSpecularLoop();
+    }
+
+    public void ClearSpecularPointer()
+    {
+        if (!_specularActive && _currentSpecOpacity <= 0.001) return;
+
+        _specularActive = false;
+        _targetSpecOpacity = 0.0;
+        _targetSpecY = 0.0;
+
+        if (!GlassWindowHelper.AreAnimationsEnabled())
+        {
+            _currentSpecOpacity = 0.0;
+            if (_specularArc is not null) _specularArc.Opacity = 0.0;
+            DetachSpecularLoop();
+            return;
+        }
+
+        EnsureSpecularLoop();
+    }
+
+    private void EnsureSpecularLoop()
+    {
+        if (_specularHooked) return;
+        _specularHooked = true;
+        _lastSpecTick = Environment.TickCount64;
+        CompositionTarget.Rendering += OnSpecularRendering;
+    }
+
+    private void DetachSpecularLoop()
+    {
+        if (!_specularHooked) return;
+        _specularHooked = false;
+        CompositionTarget.Rendering -= OnSpecularRendering;
+    }
+
+    private void OnSpecularRendering(object? sender, EventArgs e)
+    {
+        if (_specularArc is null || _specularTranslate is null)
+        {
+            DetachSpecularLoop();
+            return;
+        }
+
+        long now = Environment.TickCount64;
+        double dt = Math.Clamp((now - _lastSpecTick) / 1000.0, 0.004, 0.05);
+        _lastSpecTick = now;
+
+        // Critically damped spring (omega ~ 22 rad/s -> crisp ~160ms settle)
+        const double omega = 22.0;
+        StepSpring(ref _currentSpecX, ref _velSpecX, _targetSpecX, omega, dt);
+        StepSpring(ref _currentSpecY, ref _velSpecY, _targetSpecY, omega, dt);
+        _currentSpecOpacity += (_targetSpecOpacity - _currentSpecOpacity) * Math.Min(1.0, dt * 12.0);
+
+        _specularTranslate.X = _currentSpecX;
+        _specularTranslate.Y = _currentSpecY;
+        _specularArc.Opacity = Math.Clamp(_currentSpecOpacity, 0.0, 1.0);
+
+        bool settled = Math.Abs(_targetSpecX - _currentSpecX) < 0.15
+            && Math.Abs(_targetSpecY - _currentSpecY) < 0.08
+            && Math.Abs(_velSpecX) < 0.5
+            && Math.Abs(_velSpecY) < 0.5
+            && Math.Abs(_targetSpecOpacity - _currentSpecOpacity) < 0.01;
+
+        if (settled)
+        {
+            _currentSpecX = _targetSpecX;
+            _currentSpecY = _targetSpecY;
+            _currentSpecOpacity = _targetSpecOpacity;
+            _velSpecX = 0;
+            _velSpecY = 0;
+            _specularTranslate.X = _currentSpecX;
+            _specularTranslate.Y = _currentSpecY;
+            _specularArc.Opacity = _currentSpecOpacity;
+            DetachSpecularLoop();
+        }
+    }
+
+    private static void StepSpring(ref double value, ref double velocity, double target, double omega, double dt)
+    {
+        double f = 1.0 + (2.0 * dt * omega);
+        double oo = omega * omega;
+        double hoo = dt * oo;
+        double hhoo = dt * hoo;
+        double detInv = 1.0 / (f + hhoo);
+        double detX = (f * value) + (dt * velocity) + (hhoo * target);
+        double detV = velocity + (hoo * (target - value));
+        value = detX * detInv;
+        velocity = detV * detInv;
+    }
+
+    #endregion
 
     private static void OnGeometryChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
         if (d is GlassPanel panel)
         {
-            panel.UpdateInnerCornerRadius();
+            panel.UpdateDerivedCornerRadii();
             panel.UpdateClips();
+            panel.SyncLiquidShaderGeometry();
         }
     }
 
-    private void UpdateInnerCornerRadius()
+    private void UpdateDerivedCornerRadii()
     {
         var r = CornerRadius;
         InnerCornerRadius = new CornerRadius(
@@ -149,6 +506,12 @@ public sealed class GlassPanel : ContentControl
             Math.Max(0, r.TopRight - 1.0),
             Math.Max(0, r.BottomRight - 1.0),
             Math.Max(0, r.BottomLeft - 1.0));
+
+        OuterCornerRadius = new CornerRadius(
+            r.TopLeft > 0 ? r.TopLeft + 1.0 : 0,
+            r.TopRight > 0 ? r.TopRight + 1.0 : 0,
+            r.BottomRight > 0 ? r.BottomRight + 1.0 : 0,
+            r.BottomLeft > 0 ? r.BottomLeft + 1.0 : 0);
     }
 
     private void UpdateClips()
@@ -157,26 +520,55 @@ public sealed class GlassPanel : ContentControl
         double h = ActualHeight;
         if (w <= 0 || h <= 0) return;
 
-        double rad = CornerRadius.TopLeft;
+        Geometry innerClip = BuildRoundedRectGeometry(w, h, CornerRadius);
+        innerClip.Freeze();
 
-        // Clip interior layers (noise, sheen, optional blurred album art) strictly to the rounded shape
-        if (_contentClipHost is not null)
-        {
-            var innerClip = new RectangleGeometry(new Rect(0, 0, w, h), rad, rad);
-            innerClip.Freeze();
-            _contentClipHost.Clip = innerClip;
-        }
+        if (_contentClipHost is not null) _contentClipHost.Clip = innerClip;
+        if (_liquidClipHost is not null) _liquidClipHost.Clip = innerClip;
+        if (_specularClipHost is not null) _specularClipHost.Clip = innerClip;
 
         // Clip out the interior of the shadow layer so translucent glass remains crystal clear
         if (_shadowClipHost is not null && ShowShadow)
         {
             const double bleed = 64.0;
+            double rad = CornerRadius.TopLeft;
             var outer = new RectangleGeometry(new Rect(-bleed, -bleed, w + (bleed * 2), h + (bleed * 2)));
             var inner = new RectangleGeometry(new Rect(-0.5, -0.5, w + 1.0, h + 1.0), rad + 0.5, rad + 0.5);
             var excluded = new CombinedGeometry(GeometryCombineMode.Exclude, outer, inner);
             excluded.Freeze();
             _shadowClipHost.Clip = excluded;
         }
+    }
+
+    private static Geometry BuildRoundedRectGeometry(double w, double h, CornerRadius cr)
+    {
+        if (Math.Abs(cr.TopLeft - cr.TopRight) < 0.01
+            && Math.Abs(cr.TopLeft - cr.BottomRight) < 0.01
+            && Math.Abs(cr.TopLeft - cr.BottomLeft) < 0.01)
+        {
+            return new RectangleGeometry(new Rect(0, 0, w, h), cr.TopLeft, cr.TopLeft);
+        }
+
+        double maxR = Math.Min(w, h) * 0.5;
+        double tl = Math.Clamp(cr.TopLeft, 0, maxR);
+        double tr = Math.Clamp(cr.TopRight, 0, maxR);
+        double br = Math.Clamp(cr.BottomRight, 0, maxR);
+        double bl = Math.Clamp(cr.BottomLeft, 0, maxR);
+
+        var geo = new StreamGeometry();
+        using (var ctx = geo.Open())
+        {
+            ctx.BeginFigure(new Point(tl, 0), isFilled: true, isClosed: true);
+            ctx.LineTo(new Point(w - tr, 0), true, false);
+            if (tr > 0) ctx.ArcTo(new Point(w, tr), new Size(tr, tr), 0, false, SweepDirection.Clockwise, true, false);
+            ctx.LineTo(new Point(w, h - br), true, false);
+            if (br > 0) ctx.ArcTo(new Point(w - br, h), new Size(br, br), 0, false, SweepDirection.Clockwise, true, false);
+            ctx.LineTo(new Point(bl, h), true, false);
+            if (bl > 0) ctx.ArcTo(new Point(0, h - bl), new Size(bl, bl), 0, false, SweepDirection.Clockwise, true, false);
+            ctx.LineTo(new Point(0, tl), true, false);
+            if (tl > 0) ctx.ArcTo(new Point(tl, 0), new Size(tl, tl), 0, false, SweepDirection.Clockwise, true, false);
+        }
+        return geo;
     }
 
     /// <summary>

@@ -42,13 +42,16 @@ public partial class DockWindow : Window
     private readonly AppBarHelper _appBarHelper = new();
     private readonly AutoHideController _autoHideController;
     private readonly WidgetManager _widgetManager = new();
+    private readonly DesktopBackdropCaptureService _liquidCaptureService;
     private readonly int _monitorIndex;
     private readonly bool _isPrimaryInstance;
+
+    private readonly Dictionary<DockItemModel, FrameworkElement> _itemSlotElements = [];
+    private readonly HashSet<DockItemModel> _shrinkingOutItems = [];
 
     private HwndSource? _hwndSource;
     private WidgetPopupWindow? _activeWidgetPopup;
     private QuickLauncherWindow? _quickLauncher;
-    private SettingsWindow? _settingsWindow;
     private bool _launcherHotkeyRegistered;
     private bool _settingsHotkeyRegistered;
     private bool _isClosing;
@@ -113,6 +116,10 @@ public partial class DockWindow : Window
             () => _config.Behavior.Position,
             () => IsMouseOver,
             () => _isContextMenuOpen || HasActiveWidgetPopup);
+
+        _liquidCaptureService = new DesktopBackdropCaptureService(this, GetDockPillCaptureRectPx);
+        _liquidCaptureService.FrameUpdated += OnLiquidBackdropFrameUpdated;
+        _liquidCaptureService.CaptureFailed += OnLiquidBackdropFailed;
 
         InitializeComponent();
 
@@ -339,7 +346,37 @@ public partial class DockWindow : Window
     {
         if (_isClosing) return;
 
-        bool wantAcrylic = palette.EffectiveQuality == GlassQuality.High;
+        bool wantTierB = _config.Appearance.GlassStyle == GlassStyleMode.Clear
+            && palette.EffectiveQuality == GlassQuality.High
+            && !_isAutoHidden;
+
+        if (wantTierB)
+        {
+            bool shaderOk = DockPillBorder.EnableLiquidGlass(
+                _config.Appearance.BlurStrength,
+                refractionStrength: 1.0,
+                palette.IsDarkMode,
+                _config.Appearance.TintStrength);
+
+            if (shaderOk && _liquidCaptureService.TryStart())
+            {
+                // Disable Acrylic backdrop while Tier B refracts the live unblurred desktop behind the dock
+                _backdropWindow.SetAcrylicEnabled(false, palette.AcrylicTintColor);
+                DockPillBorder.TintOverrideBrush = null;
+                return;
+            }
+
+            // Tier B unavailable on this system -> fall back cleanly to Tier A Frosted
+            _liquidCaptureService.Stop();
+            DockPillBorder.DisableLiquidGlass();
+        }
+        else
+        {
+            _liquidCaptureService.Stop();
+            DockPillBorder.DisableLiquidGlass();
+        }
+
+        bool wantAcrylic = palette.EffectiveQuality == GlassQuality.High && !_isAutoHidden;
         bool acrylicEnabled = _backdropWindow.SetAcrylicEnabled(wantAcrylic, palette.AcrylicTintColor);
 
         if (wantAcrylic && !acrylicEnabled)
@@ -354,6 +391,40 @@ public partial class DockWindow : Window
         }
 
         SyncBackdropToPill();
+    }
+
+    private NativeMethods.RECT? GetDockPillCaptureRectPx()
+    {
+        if (_isClosing || !IsLoaded || _isAutoHidden || DockPillBorder.ActualWidth <= 0 || DockPillBorder.ActualHeight <= 0)
+        {
+            return null;
+        }
+
+        var rect = GetDockPillScreenRectPx();
+        return rect.Width > 0 && rect.Height > 0 ? rect : null;
+    }
+
+    private void OnLiquidBackdropFrameUpdated(System.Windows.Media.Imaging.BitmapSource frame, Color avgColor)
+    {
+        if (_isClosing || _isAutoHidden) return;
+        DockPillBorder.UpdateLiquidBackdrop(
+            frame,
+            avgColor,
+            _themeService.CurrentPalette.IsDarkMode,
+            _config.Appearance.BlurStrength,
+            _config.Appearance.TintStrength);
+    }
+
+    private void OnLiquidBackdropFailed(string reason)
+    {
+        if (_isClosing) return;
+        Logger.Warn($"Falling back from Clear (Liquid Glass) to Frosted (Tier A): {reason}");
+        DockPillBorder.DisableLiquidGlass();
+        if (!_isAutoHidden && _themeService.CurrentPalette.EffectiveQuality == GlassQuality.High)
+        {
+            _backdropWindow.SetAcrylicEnabled(true, _themeService.CurrentPalette.AcrylicTintColor);
+            SyncBackdropToPill();
+        }
     }
 
     private void OnDockSizeChanged(object sender, SizeChangedEventArgs e)
@@ -616,6 +687,8 @@ public partial class DockWindow : Window
         if (hide)
         {
             _animationController.EndPointerHover();
+            DockPillBorder.ClearSpecularPointer();
+            _liquidCaptureService.Stop();
             if (_backdropWindow.IsVisible) _backdropWindow.Hide();
         }
 
@@ -635,11 +708,7 @@ public partial class DockWindow : Window
             if (isVertical) DockSlideTransform.X = hide ? slideDistance : 0.0;
             else DockSlideTransform.Y = hide ? slideDistance : 0.0;
 
-            if (!hide && _themeService.CurrentPalette.EffectiveQuality == GlassQuality.High)
-            {
-                _backdropWindow.SetAcrylicEnabled(true, _themeService.CurrentPalette.AcrylicTintColor);
-                SyncBackdropToPill();
-            }
+            if (!hide) ApplyTheme(_themeService.CurrentPalette);
             return;
         }
 
@@ -653,11 +722,7 @@ public partial class DockWindow : Window
         anim.Completed += (_, _) =>
         {
             if (_isClosing) return;
-            if (!hide && _themeService.CurrentPalette.EffectiveQuality == GlassQuality.High)
-            {
-                _backdropWindow.SetAcrylicEnabled(true, _themeService.CurrentPalette.AcrylicTintColor);
-                SyncBackdropToPill();
-            }
+            if (!hide) ApplyTheme(_themeService.CurrentPalette);
         };
 
         DockSlideTransform.BeginAnimation(targetProp, anim);
@@ -666,41 +731,29 @@ public partial class DockWindow : Window
     public void OpenSettingsWindow(string? editItemId = null)
     {
         if (_isClosing) return;
+        (Application.Current as App)?.OpenSettingsWindow(editItemId);
+    }
 
-        if (_settingsWindow is not null && _settingsWindow.IsLoaded)
-        {
-            _settingsWindow.Activate();
-            if (!string.IsNullOrWhiteSpace(editItemId))
-            {
-                _settingsWindow.FocusAndEditItem(editItemId);
-            }
-            return;
-        }
+    private void OnDockContextMenuOpened(object sender, RoutedEventArgs e)
+    {
+        _isContextMenuOpen = true;
+        ToggleHideTaskbarMenuItem.Header = _config.Behavior.HideWindowsTaskbar
+            ? "Hide Windows Taskbar (On)"
+            : "Hide Windows Taskbar (Off)";
+    }
 
-        var app = Application.Current as App;
-        var settingsSvc = app?.SettingsService;
-        if (settingsSvc is null) return;
+    private void OnDockContextMenuClosed(object sender, RoutedEventArgs e) => _isContextMenuOpen = false;
 
-        _settingsWindow = new SettingsWindow(
-            settingsSvc,
-            _iconCacheService,
-            _widgetManager.AvailableWidgets,
-            category => app?.RefreshAllDocksFromSettings(category));
-
-        _settingsWindow.Closed += (_, _) => _settingsWindow = null;
-        _settingsWindow.Show();
-
-        if (!string.IsNullOrWhiteSpace(editItemId))
-        {
-            _settingsWindow.FocusAndEditItem(editItemId);
-        }
+    private void OnToggleHideTaskbarClick(object sender, RoutedEventArgs e)
+    {
+        _config.Behavior.HideWindowsTaskbar = !_config.Behavior.HideWindowsTaskbar;
+        (Application.Current as App)?.SettingsService?.NotifySettingChanged("Dock", saveNow: true);
+        (Application.Current as App)?.RefreshAllDocksFromSettings("Dock");
     }
 
     private void OnOpenSettingsClick(object sender, RoutedEventArgs e) => OpenSettingsWindow();
-    private void OnOpenQuickLauncherClick(object sender, RoutedEventArgs e) => ToggleQuickLauncher();
     private void OnOpenStyleGalleryClick(object sender, RoutedEventArgs e) => (Application.Current as App)?.OpenStyleGallery();
-    private void OnReloadDockClick(object sender, RoutedEventArgs e) => (Application.Current as App)?.RefreshAllDocksFromSettings("All");
-    private void OnExitClick(object sender, RoutedEventArgs e) => Close();
+    private void OnExitClick(object sender, RoutedEventArgs e) => Application.Current.Shutdown(0);
 
     private void OnDockItemLoaded(object sender, RoutedEventArgs e)
     {
@@ -713,6 +766,7 @@ public partial class DockWindow : Window
 
         if (slot.DataContext is DockItemModel item && FindDescendantByName(slot, "IconVisualHost") is UIElement host)
         {
+            _itemSlotElements[item] = slot;
             var (scale, translate) = AttachMutableTransforms(host);
             _animationController.RegisterSlot(item, slot, scale, translate);
             _animationController.RefreshSlotCenters(DockContentPanel);
@@ -733,6 +787,11 @@ public partial class DockWindow : Window
         if (sender is FrameworkElement { DataContext: not null } slot)
         {
             _animationController.UnregisterSlot(slot.DataContext);
+            if (slot.DataContext is DockItemModel item)
+            {
+                _itemSlotElements.Remove(item);
+                _shrinkingOutItems.Remove(item);
+            }
         }
     }
 
@@ -1084,10 +1143,15 @@ public partial class DockWindow : Window
     {
         Point pos = e.GetPosition(DockContentPanel);
         _animationController.UpdatePointer(pos.X, DockContentPanel);
+        DockPillBorder.UpdateSpecularPointer(e.GetPosition(DockPillBorder));
+        _liquidCaptureService.WakeActiveCadence();
     }
 
-    private void OnDockPointerLeave(object sender, MouseEventArgs e) =>
+    private void OnDockPointerLeave(object sender, MouseEventArgs e)
+    {
         _animationController.EndPointerHover();
+        DockPillBorder.ClearSpecularPointer();
+    }
 
     private void OnRunningAppsChanged(object? sender, IReadOnlyList<RunningAppGroup> runningGroups)
     {
@@ -1134,17 +1198,15 @@ public partial class DockWindow : Window
             }
         }
 
-        // 2. Hidden pinned items stay hidden even while running UNLESS ShowAllRunningApps is enabled
+        // 2. If ShowAllRunningApps is OFF, never list unpinned apps in the dock
         if (!_config.Behavior.ShowAllRunningApps)
         {
-            foreach (var hiddenCfg in _config.PinnedApps.Where(c => !c.Visible))
+            for (int i = RunningItems.Count - 1; i >= 0; i--)
             {
-                var hiddenMatch = runningGroups.FirstOrDefault(g => MatchesPinnedConfig(hiddenCfg.TargetPath, hiddenCfg.IsUwp || hiddenCfg.Type == DockItemType.StoreApp, g));
-                if (hiddenMatch is not null)
-                {
-                    matchedGroupKeys.Add(hiddenMatch.GroupKey);
-                }
+                RemoveRunningItemWithShrinkOut(RunningItems[i]);
             }
+            RunningAppsSeparator.Visibility = Visibility.Collapsed;
+            return;
         }
 
         // 3. Reconcile unpinned running apps in their own section (in open order)
@@ -1155,7 +1217,7 @@ public partial class DockWindow : Window
         {
             if (!activeKeys.Contains(RunningItems[i].Id))
             {
-                RunningItems.RemoveAt(i);
+                RemoveRunningItemWithShrinkOut(RunningItems[i]);
             }
         }
 
@@ -1201,6 +1263,46 @@ public partial class DockWindow : Window
         RunningAppsSeparator.Visibility = (PinnedItems.Count > 0 && RunningItems.Count > 0)
             ? Visibility.Visible
             : Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// Smoothly shrinks an unpinned app icon out over 200ms when its last real window closes.
+    /// </summary>
+    private void RemoveRunningItemWithShrinkOut(DockItemModel item)
+    {
+        if (!_shrinkingOutItems.Add(item)) return;
+
+        if (!GlassWindowHelper.AreAnimationsEnabled()
+            || !_itemSlotElements.TryGetValue(item, out var slotEl)
+            || !slotEl.IsLoaded)
+        {
+            _shrinkingOutItems.Remove(item);
+            RunningItems.Remove(item);
+            RunningAppsSeparator.Visibility = (PinnedItems.Count > 0 && RunningItems.Count > 0)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            return;
+        }
+
+        slotEl.RenderTransformOrigin = new Point(0.5, 0.8);
+        var scale = new ScaleTransform(1.0, 1.0);
+        slotEl.RenderTransform = scale;
+
+        var dur = TimeSpan.FromMilliseconds(200);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+        var fade = new DoubleAnimation(1.0, 0.0, dur) { EasingFunction = ease };
+        fade.Completed += (_, _) =>
+        {
+            _shrinkingOutItems.Remove(item);
+            RunningItems.Remove(item);
+            RunningAppsSeparator.Visibility = (PinnedItems.Count > 0 && RunningItems.Count > 0)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        };
+
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.0, 0.55, dur) { EasingFunction = ease });
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.0, 0.55, dur) { EasingFunction = ease });
+        slotEl.BeginAnimation(OpacityProperty, fade);
     }
 
     private static bool MatchesPinnedConfig(string? rawTargetPath, bool isUwp, RunningAppGroup running)
@@ -1335,6 +1437,9 @@ public partial class DockWindow : Window
 
         _runningAppsService.RunningAppsChanged -= OnRunningAppsChanged;
         _runningAppsService.Dispose();
+        _liquidCaptureService.FrameUpdated -= OnLiquidBackdropFrameUpdated;
+        _liquidCaptureService.CaptureFailed -= OnLiquidBackdropFailed;
+        _liquidCaptureService.Dispose();
         _animationController.Dispose();
         _themeService.ThemeChanged -= OnThemeChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
@@ -1356,7 +1461,6 @@ public partial class DockWindow : Window
         }
 
         if (_quickLauncher is not null && _quickLauncher.IsLoaded) _quickLauncher.Close();
-        if (_settingsWindow is not null && _settingsWindow.IsLoaded) _settingsWindow.Close();
         if (_backdropWindow.IsLoaded) _backdropWindow.Close();
     }
 }

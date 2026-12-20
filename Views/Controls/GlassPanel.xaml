@@ -47,10 +47,20 @@
                             </Border>
                         </Grid>
 
+                        <!-- Tier B Optional Live Refracted Liquid Glass Backdrop (only active in Clear style; zero cost in Tier A) -->
+                        <Grid x:Name="PART_LiquidClipHost"
+                              IsHitTestVisible="False"
+                              CacheMode="BitmapCache"
+                              Visibility="Collapsed">
+                            <Image x:Name="PART_LiquidBackdropImage"
+                                   Stretch="Fill"
+                                   RenderOptions.BitmapScalingMode="Linear" />
+                        </Grid>
+
                         <!-- Cached static frosted-glass layers (2, 3, 4, 6, 7), clipped cleanly to rounded corners -->
                         <Grid x:Name="PART_ContentClipHost" IsHitTestVisible="False" CacheMode="BitmapCache">
                             <!-- Layer 2: Vertical Tint Gradient (or Solid High-Contrast / Low-Quality Fill) -->
-                            <Border x:Name="TintLayer"
+                            <Border x:Name="PART_TintLayer"
                                     CornerRadius="{TemplateBinding CornerRadius}"
                                     Background="{DynamicResource GlassTintBrush}" />
 
@@ -85,6 +95,13 @@
                                         Background="{DynamicResource GlassTopSheenBrush}" />
                             </Grid>
 
+                            <!-- Thin luminous top bevel lens line (refractive glass curve cue) -->
+                            <Border VerticalAlignment="Top"
+                                    Height="1"
+                                    Margin="14,1.5,14,0"
+                                    Background="{DynamicResource GlassLensLineBrush}"
+                                    Opacity="{DynamicResource GlassEffectLayerOpacity}" />
+
                             <!-- Layer 6: Inner Glow (inset 1px white 8% border just inside specular edge) -->
                             <Border Margin="1"
                                     CornerRadius="{TemplateBinding InnerCornerRadius}"
@@ -92,10 +109,31 @@
                                     BorderBrush="{DynamicResource GlassInnerGlowBrush}" />
                         </Grid>
 
+                        <!-- Interactive Cursor-Reactive Specular Highlight Arc (separate from static cache; 0% CPU at idle) -->
+                        <Grid x:Name="PART_SpecularClipHost" IsHitTestVisible="False">
+                            <Border x:Name="PART_SpecularArc"
+                                    Width="210"
+                                    Height="34"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Top"
+                                    Margin="0,-10,0,0"
+                                    CornerRadius="999"
+                                    Background="{DynamicResource GlassSpecularArcBrush}"
+                                    Opacity="0" />
+                        </Grid>
+
                         <!-- Foreground Content (unclipped so rising 1.6x dock icons never clip and never invalidate glass cache) -->
                         <ContentPresenter Margin="{TemplateBinding Padding}"
                                           HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                           VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+
+                        <!-- Outer subtle dark refractive rim (1px around perimeter for cut-glass depth) -->
+                        <Border Margin="-1"
+                                CornerRadius="{TemplateBinding OuterCornerRadius}"
+                                BorderThickness="1"
+                                BorderBrush="{DynamicResource GlassOuterRimBrush}"
+                                SnapsToDevicePixels="True"
+                                IsHitTestVisible="False" />
 
                         <!-- Layer 5: Specular Edge (1px top-left to bottom-right gradient rim) -->
                         <Border CornerRadius="{TemplateBinding CornerRadius}"

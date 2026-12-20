@@ -64,11 +64,14 @@
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
 
-                <!-- Left Sidebar (subtle fill, no heavy divider lines) -->
-                <Border Grid.Column="0"
-                        Background="{DynamicResource GlassSubtleFillBrush}"
-                        CornerRadius="20,0,0,20"
-                        Padding="12,18,12,14">
+                <!-- Left Sidebar (subtle glass sidebar; uses Tier B Liquid Glass when Clear style is active) -->
+                <controls:GlassPanel x:Name="SidebarGlassPanel"
+                                     Grid.Column="0"
+                                     ShowShadow="False"
+                                     CornerRadius="20,0,0,20"
+                                     Padding="12,18,12,14"
+                                     MouseMove="OnSidebarMouseMove"
+                                     MouseLeave="OnSidebarMouseLeave">
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
@@ -126,7 +129,7 @@
                                    Style="{StaticResource GlassCaptionTextStyle}"
                                    Margin="10,0,0,0" />
                     </Grid>
-                </Border>
+                </controls:GlassPanel>
 
                 <!-- Right Content Area + Overlays (Add Sheet, Edit Popup, Undo Toast, Drop Overlay) -->
                 <Grid Grid.Column="1" ClipToBounds="True">

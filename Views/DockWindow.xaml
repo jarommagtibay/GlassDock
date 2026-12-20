@@ -167,30 +167,31 @@
             <TranslateTransform x:Name="DockSlideTransform" X="0" Y="0" />
         </Grid.RenderTransform>
 
-        <!-- Clean Liquid Glass dock pill (NO add button, NO gear icon, NO file drop on dock) -->
+        <!-- Clean Liquid Glass dock pill (hit-testable Transparent background so right-click works on empty areas) -->
         <controls:GlassPanel x:Name="DockPillBorder"
                              Margin="48,72,48,44"
                              CornerRadius="{StaticResource RadiusDock}"
                              Padding="10,10,10,6"
+                             Background="Transparent"
                              MouseMove="OnDockPointerMove"
                              MouseLeave="OnDockPointerLeave">
             <controls:GlassPanel.ContextMenu>
-                <ContextMenu Style="{StaticResource GlassContextMenuStyle}">
+                <ContextMenu Style="{StaticResource GlassContextMenuStyle}"
+                             Opened="OnDockContextMenuOpened"
+                             Closed="OnDockContextMenuClosed">
                     <MenuItem Header="Settings..."
                               Style="{StaticResource GlassMenuItemStyle}"
                               Click="OnOpenSettingsClick" />
-                    <MenuItem Header="Quick Launcher (Alt+Space)"
+                    <MenuItem x:Name="ToggleHideTaskbarMenuItem"
+                              Header="Hide Windows Taskbar"
                               Style="{StaticResource GlassMenuItemStyle}"
-                              Click="OnOpenQuickLauncherClick" />
+                              Click="OnToggleHideTaskbarClick" />
                     <MenuItem x:Name="StyleGalleryMenuItem"
                               Header="Style Gallery (Preview)"
                               Style="{StaticResource GlassMenuItemStyle}"
                               Visibility="Collapsed"
                               Click="OnOpenStyleGalleryClick" />
-                    <MenuItem Header="Reload Dock"
-                              Style="{StaticResource GlassMenuItemStyle}"
-                              Click="OnReloadDockClick" />
-                    <MenuItem Header="Exit GlassDock"
+                    <MenuItem Header="Quit"
                               Style="{StaticResource GlassMenuItemStyle}"
                               Click="OnExitClick" />
                 </ContextMenu>

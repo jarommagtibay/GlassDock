@@ -56,10 +56,12 @@ public sealed class RunningAppsService : IDisposable
     private readonly uint _ownProcessId = (uint)Environment.ProcessId;
     private readonly Dispatcher _dispatcher;
     private readonly DispatcherTimer _debounceTimer;
+    private readonly DispatcherTimer _safetyRescanTimer;
     private readonly List<IntPtr> _hooks = [];
     // Keep delegate alive for the lifetime of hooks to prevent GC collection crashes!
     private readonly NativeMethods.WinEventDelegate _winEventCallback;
     private int _debounceScheduled;
+    private string _lastStateFingerprint = string.Empty;
     private bool _disposed;
 
     public IReadOnlyList<RunningAppGroup> CurrentApps { get; private set; } = [];
@@ -73,9 +75,16 @@ public sealed class RunningAppsService : IDisposable
 
         _debounceTimer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
         {
-            Interval = TimeSpan.FromMilliseconds(350)
+            Interval = TimeSpan.FromMilliseconds(150)
         };
         _debounceTimer.Tick += OnDebounceTick;
+
+        // Lightweight 2-second safety re-scan (only notifies UI if qualifying windows actually changed)
+        _safetyRescanTimer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
+        {
+            Interval = TimeSpan.FromSeconds(2)
+        };
+        _safetyRescanTimer.Tick += OnSafetyRescanTick;
     }
 
     public void Start()
@@ -84,10 +93,11 @@ public sealed class RunningAppsService : IDisposable
 
         InstallHook(NativeMethods.EVENT_SYSTEM_FOREGROUND, NativeMethods.EVENT_SYSTEM_FOREGROUND);
         InstallHook(NativeMethods.EVENT_SYSTEM_MINIMIZESTART, NativeMethods.EVENT_SYSTEM_MINIMIZEEND);
-        InstallHook(NativeMethods.EVENT_OBJECT_CREATE, NativeMethods.EVENT_OBJECT_HIDE);
+        InstallHook(NativeMethods.EVENT_OBJECT_DESTROY, NativeMethods.EVENT_OBJECT_HIDE);
         InstallHook(NativeMethods.EVENT_OBJECT_CLOAKED, NativeMethods.EVENT_OBJECT_UNCLOAKED);
 
-        RefreshNow();
+        RefreshNow(forceNotify: true);
+        _safetyRescanTimer.Start();
     }
 
     private void InstallHook(uint eventMin, uint eventMax)
@@ -155,16 +165,28 @@ public sealed class RunningAppsService : IDisposable
     {
         _debounceTimer.Stop();
         Interlocked.Exchange(ref _debounceScheduled, 0);
-        RefreshNow();
+        RefreshNow(forceNotify: false);
     }
 
-    public void RefreshNow()
+    private void OnSafetyRescanTick(object? sender, EventArgs e)
+    {
+        RefreshNow(forceNotify: false);
+    }
+
+    public void RefreshNow(bool forceNotify = true)
     {
         if (_disposed) return;
 
         try
         {
             var groups = EnumerateRunningApps();
+            string fp = ComputeFingerprint(groups);
+            if (!forceNotify && fp == _lastStateFingerprint)
+            {
+                return;
+            }
+
+            _lastStateFingerprint = fp;
             CurrentApps = groups;
             RunningAppsChanged?.Invoke(this, groups);
         }
@@ -172,6 +194,18 @@ public sealed class RunningAppsService : IDisposable
         {
             Logger.Error("Failed to enumerate running apps.", ex);
         }
+    }
+
+    private static string ComputeFingerprint(List<RunningAppGroup> groups)
+    {
+        var sb = new StringBuilder(256);
+        foreach (var g in groups)
+        {
+            sb.Append(g.GroupKey).Append(':').Append(g.ActiveWindowHandle.ToInt64()).Append('[');
+            foreach (var h in g.WindowHandles) sb.Append(h.ToInt64()).Append(',');
+            sb.Append("];");
+        }
+        return sb.ToString();
     }
 
     private List<RunningAppGroup> EnumerateRunningApps()
@@ -184,7 +218,10 @@ public sealed class RunningAppsService : IDisposable
         {
             try
             {
-                if (!IsAppWindow(hwnd)) return true;
+                if (!TryQualifyAltTabWindow(hwnd, out string className, out int width, out int height, out string passedRules))
+                {
+                    return true;
+                }
 
                 NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
                 if (pid == 0 || pid == _ownProcessId) return true;
@@ -194,20 +231,26 @@ public sealed class RunningAppsService : IDisposable
                     ? Path.GetFileNameWithoutExtension(exePath)
                     : GetProcessNameFallback((int)pid);
 
-                // Unwrap UWP ApplicationFrameHost to its real hosted CoreWindow process
-                if (procName.Equals("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase))
+                // Strict UWP / ApplicationFrameHost verification:
+                // Only keep an ApplicationFrameHost frame if it hosts a REAL visible, uncloaked child app window.
+                if (procName.Equals("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase)
+                    || className.Equals("ApplicationFrameWindow", StringComparison.OrdinalIgnoreCase))
                 {
-                    uint childPid = FindHostedUwpProcessId(hwnd, pid);
-                    if (childPid != 0)
+                    if (!TryFindVisibleHostedUwpProcess(hwnd, pid, out uint childPid))
                     {
-                        string childExe = QueryProcessPath(childPid);
-                        if (!string.IsNullOrEmpty(childExe))
-                        {
-                            pid = childPid;
-                            exePath = childExe;
-                            procName = Path.GetFileNameWithoutExtension(exePath);
-                        }
+                        return true;
                     }
+
+                    string childExe = QueryProcessPath(childPid);
+                    if (string.IsNullOrEmpty(childExe))
+                    {
+                        return true;
+                    }
+
+                    pid = childPid;
+                    exePath = childExe;
+                    procName = Path.GetFileNameWithoutExtension(exePath);
+                    passedRules += ", HostedUwpVisible";
                 }
 
                 if (string.IsNullOrWhiteSpace(procName) || IgnoredProcessNames.Contains(procName))
@@ -216,6 +259,8 @@ public sealed class RunningAppsService : IDisposable
                 }
 
                 string title = GetWindowTitle(hwnd);
+                if (string.IsNullOrWhiteSpace(title)) return true;
+
                 string groupKey = !string.IsNullOrWhiteSpace(exePath)
                     ? exePath.ToLowerInvariant()
                     : procName.ToLowerInvariant();
@@ -228,7 +273,16 @@ public sealed class RunningAppsService : IDisposable
                 }
 
                 entry.Handles.Add(hwnd);
-                entry.Windows.Add(new AppWindowEntry(hwnd, string.IsNullOrWhiteSpace(title) ? entry.DisplayName : title, hwnd == foregroundHwnd));
+                entry.Windows.Add(new AppWindowEntry(
+                    hwnd,
+                    title,
+                    hwnd == foregroundHwnd,
+                    className,
+                    procName,
+                    width,
+                    height,
+                    passedRules));
+
                 if (hwnd == foregroundHwnd)
                 {
                     grouped[groupKey] = entry with { ActiveHwnd = hwnd };
@@ -255,55 +309,96 @@ public sealed class RunningAppsService : IDisposable
             .ToList();
     }
 
-    private static bool IsAppWindow(IntPtr hwnd)
+    /// <summary>
+    /// Strict Windows Alt+Tab eligibility check:
+    /// Visible, !Cloaked, Unowned (or WS_EX_APPWINDOW), !WS_EX_TOOLWINDOW (unless WS_EX_APPWINDOW),
+    /// Non-empty title, Size > 50x50 (checking normal placement for minimized windows), !Shell chrome.
+    /// </summary>
+    private static bool TryQualifyAltTabWindow(
+        IntPtr hwnd,
+        out string className,
+        out int width,
+        out int height,
+        out string passedRules)
     {
+        className = string.Empty;
+        width = 0;
+        height = 0;
+        passedRules = string.Empty;
+
+        // 1. Visible (automatically filters hidden & minimized-to-tray background windows)
         if (!NativeMethods.IsWindowVisible(hwnd)) return false;
 
-        int titleLen = NativeMethods.GetWindowTextLength(hwnd);
-        if (titleLen <= 0) return false;
+        // 2. Non-empty title
+        if (NativeMethods.GetWindowTextLength(hwnd) <= 0) return false;
 
-        long exStyle = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
-        if ((exStyle & NativeMethods.WS_EX_TOOLWINDOW) != 0) return false;
-
-        bool isAppWindow = (exStyle & NativeMethods.WS_EX_APPWINDOW) != 0;
-        if (!isAppWindow && NativeMethods.GetWindow(hwnd, NativeMethods.GW_OWNER) != IntPtr.Zero)
-        {
-            return false;
-        }
-
-        // Filter cloaked windows (hidden UWP apps & other virtual desktops)
+        // 3. Not cloaked (DWMWA_CLOAKED == 0)
         if (NativeMethods.DwmGetWindowAttribute(hwnd, NativeMethods.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0
             && cloaked != 0)
         {
             return false;
         }
 
-        string className = GetWindowClassName(hwnd);
-        if (IgnoredWindowClasses.Contains(className)) return false;
+        // 4. Extended style: reject WS_EX_TOOLWINDOW unless WS_EX_APPWINDOW is explicitly set
+        long exStyle = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
+        bool isAppWindow = (exStyle & NativeMethods.WS_EX_APPWINDOW) != 0;
+        bool isToolWindow = (exStyle & NativeMethods.WS_EX_TOOLWINDOW) != 0;
+        if (isToolWindow && !isAppWindow) return false;
 
-        if (NativeMethods.GetWindowRect(hwnd, out var rect))
+        // 5. Unowned (GW_OWNER == 0) unless WS_EX_APPWINDOW is set
+        bool hasOwner = NativeMethods.GetWindow(hwnd, NativeMethods.GW_OWNER) != IntPtr.Zero;
+        if (hasOwner && !isAppWindow) return false;
+
+        // 6. Not Windows Shell chrome / placeholder classes
+        className = GetWindowClassName(hwnd);
+        if (string.IsNullOrWhiteSpace(className) || IgnoredWindowClasses.Contains(className)) return false;
+
+        // 7. Real window size larger than 50x50 (use rcNormalPosition if minimized to taskbar)
+        bool isMinimized = NativeMethods.IsIconic(hwnd);
+        if (isMinimized)
         {
-            if (rect.Width <= 0 || rect.Height <= 0) return false;
+            var wp = new NativeMethods.WINDOWPLACEMENT { length = System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.WINDOWPLACEMENT>() };
+            if (!NativeMethods.GetWindowPlacement(hwnd, ref wp)) return false;
+            width = wp.rcNormalPosition.Width;
+            height = wp.rcNormalPosition.Height;
+        }
+        else
+        {
+            if (!NativeMethods.GetWindowRect(hwnd, out var rect)) return false;
+            width = rect.Width;
+            height = rect.Height;
         }
 
+        if (width <= 50 || height <= 50) return false;
+
+        passedRules = isAppWindow
+            ? $"Visible, !Cloaked, AppWindow, Size={width}x{height}{(isMinimized ? " (Minimized)" : "")}, !Shell"
+            : $"Visible, !Cloaked, Unowned, !ToolWindow, Size={width}x{height}{(isMinimized ? " (Minimized)" : "")}, !Shell";
         return true;
     }
 
-    private static uint FindHostedUwpProcessId(IntPtr frameHwnd, uint framePid)
+    private static bool TryFindVisibleHostedUwpProcess(IntPtr frameHwnd, uint framePid, out uint hostedPid)
     {
         uint foundPid = 0;
         NativeMethods.EnumChildWindows(frameHwnd, (child, _) =>
         {
             NativeMethods.GetWindowThreadProcessId(child, out uint cpid);
-            if (cpid != 0 && cpid != framePid)
+            if (cpid != 0 && cpid != framePid && NativeMethods.IsWindowVisible(child))
             {
+                if (NativeMethods.DwmGetWindowAttribute(child, NativeMethods.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0
+                    && cloaked != 0)
+                {
+                    return true;
+                }
+
                 foundPid = cpid;
                 return false;
             }
             return true;
         }, IntPtr.Zero);
 
-        return foundPid;
+        hostedPid = foundPid;
+        return foundPid != 0;
     }
 
     private static string QueryProcessPath(uint pid)
@@ -690,6 +785,8 @@ public sealed class RunningAppsService : IDisposable
 
         _debounceTimer.Stop();
         _debounceTimer.Tick -= OnDebounceTick;
+        _safetyRescanTimer.Stop();
+        _safetyRescanTimer.Tick -= OnSafetyRescanTick;
 
         foreach (var hook in _hooks)
         {

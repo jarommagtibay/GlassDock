@@ -271,6 +271,15 @@ internal static class LookPageBuilder
         segWrap.Child = segStack;
         stack.Children.Add(segWrap);
 
+        var styleHint = new TextBlock
+        {
+            Text = "Clear: Liquid Glass edge refraction  ·  Frosted: Acrylic glass  ·  Solid: Reduced transparency",
+            Margin = new Thickness(0, -8, 0, 12),
+            TextWrapping = TextWrapping.Wrap
+        };
+        styleHint.SetResourceReference(FrameworkElement.StyleProperty, "GlassCaptionTextStyle");
+        stack.Children.Add(styleHint);
+
         // 5. Sliders (Blur strength, Tint strength, Corner roundness 8-32px) — 30fps throttled, save on release
         AddLiveSlider(stack, "Blur strength", 0.25, 1.5, 0.05, app.BlurStrength, v => $"{Math.Round(v * 100)}%",
             v => { app.BlurStrength = Math.Round(v, 2); NotifyThrottled(); },
