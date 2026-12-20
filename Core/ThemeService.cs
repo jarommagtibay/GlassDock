@@ -154,9 +154,23 @@ public sealed class ThemeService : IDisposable
         });
 
         GlassQuality quality = forceQuality ?? GlassWindowHelper.ResolveEffectiveQuality(appearance);
-        Color accent = GlassWindowHelper.GetWindowsAccentColor(appearance.CustomAccentHex);
+        if (!forceQuality.HasValue && appearance.GlassStyle == GlassStyleMode.Solid)
+        {
+            quality = GlassQuality.Low;
+        }
+
+        Color accent = appearance.MatchWindowsAccent
+            ? GlassWindowHelper.GetWindowsAccentColor()
+            : GlassWindowHelper.GetWindowsAccentColor(appearance.CustomAccentHex);
+
         double tintStrength = Math.Clamp(appearance.TintStrength, 0.5, 1.5);
+        if (appearance.GlassStyle == GlassStyleMode.Clear)
+        {
+            tintStrength *= 0.65;
+        }
+
         double blurStrength = Math.Clamp(appearance.BlurStrength, 0.25, 1.5);
+        Color? effectiveWallpaper = appearance.WallpaperAdaptiveTint ? wallpaperColor : null;
 
         if (highContrast)
         {
@@ -217,12 +231,12 @@ public sealed class ThemeService : IDisposable
         }
 
         // Apply subtle up-to-15% adaptive wallpaper tint
-        topTint = GlassWindowHelper.BlendAdaptiveTint(topTint, wallpaperColor, 0.15);
-        bottomTint = GlassWindowHelper.BlendAdaptiveTint(bottomTint, wallpaperColor, 0.15);
+        topTint = GlassWindowHelper.BlendAdaptiveTint(topTint, effectiveWallpaper, 0.15);
+        bottomTint = GlassWindowHelper.BlendAdaptiveTint(bottomTint, effectiveWallpaper, 0.15);
 
         // Enforce WCAG 4.5:1 readability over sampled wallpaper (auto-deepen tint if needed)
-        topTint = GlassWindowHelper.EnsureReadableTintContrast(topTint, textPrimaryColor, wallpaperColor);
-        bottomTint = GlassWindowHelper.EnsureReadableTintContrast(bottomTint, textPrimaryColor, wallpaperColor);
+        topTint = GlassWindowHelper.EnsureReadableTintContrast(topTint, textPrimaryColor, effectiveWallpaper);
+        bottomTint = GlassWindowHelper.EnsureReadableTintContrast(bottomTint, textPrimaryColor, effectiveWallpaper);
 
         var tintBrush = new LinearGradientBrush(topTint, bottomTint, new Point(0, 0), new Point(0, 1));
         tintBrush.Freeze();

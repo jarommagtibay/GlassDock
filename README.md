@@ -19,7 +19,7 @@ A clean, macOS-style floating frosted-glass dock for Windows 10/11 built with **
   8. **System Monitor** — Live CPU, RAM, and network sparkline graphs (polls every 2 s only while popup is open).
 - **Spotlight-Style Quick Launcher (`Alt+Space`)**: Centered glass search bar for apps, files, and instant math expressions.
 - **Downloads Fan-Out Stack & Recycle Bin**: Recent Downloads fan-out popup with cached Shell icons + Recycle Bin open/empty actions.
-- **Glass Settings Window**: General, Appearance, Widgets, and Apps sections with live apply and Windows startup toggle.
+- **Clean Dock + Settings-Based Customization**: The dock stays minimal with zero add/gear buttons. Open the `760×520` Liquid Glass Settings window via **Right-click dock → Settings...**, **System Tray icon**, **`Ctrl+Alt+D`** (customizable), or **Right-click item → Edit in Settings**. Manage Items (Installed/Store apps, 16 Windows shortcuts, custom `.exe`/folder/file/website with favicon, drag-and-drop onto Settings, live reorder, Undo toast), Look (5 presets with Undo, accent swatches + hue strip, Clear/Frosted/Solid glass), Dock (icon size, spacing, magnification, multi-window dots + picker, auto-hide delay, startup), Widgets, and About (JSON Export/Import & Reset).
 
 ## Requirements & Running
 

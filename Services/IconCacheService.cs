@@ -1,12 +1,14 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO;
+using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using GlassDock.Core;
+using GlassDock.Models;
 
 namespace GlassDock.Services;
 
@@ -19,6 +21,7 @@ namespace GlassDock.Services;
 public sealed class IconCacheService : IDisposable
 {
     private const int DefaultExtractSizePx = 96;
+    private static readonly HttpClient FaviconHttp = new() { Timeout = TimeSpan.FromSeconds(5) };
 
     private readonly ConcurrentDictionary<string, ImageSource> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly BlockingCollection<IconWorkItem> _queue = new();
@@ -40,6 +43,189 @@ public sealed class IconCacheService : IDisposable
         };
         _staWorker.SetApartmentState(ApartmentState.STA);
         _staWorker.Start();
+    }
+
+    /// <summary>
+    /// Resolves icon for any DockItemType, honoring CustomIcon (image file or "glyph:\uXXXX"),
+    /// Website favicon fetch (async + cached + frozen), Shell icons, or crisp vector fallback.
+    /// </summary>
+    public async Task<ImageSource> GetItemIconAsync(
+        DockItemType itemType,
+        string? targetPath,
+        string? iconPath,
+        string? customIcon,
+        string displayName,
+        int sizePx = DefaultExtractSizePx)
+    {
+        // 1. Custom glyph icon ("glyph:\uE713")
+        if (!string.IsNullOrWhiteSpace(customIcon) && customIcon.StartsWith("glyph:", StringComparison.OrdinalIgnoreCase))
+        {
+            string glyph = customIcon["glyph:".Length..];
+            string key = $"glyph|{glyph}|{displayName}";
+            return _cache.GetOrAdd(key, _ => CreateGlyphTileIcon(glyph, displayName));
+        }
+
+        // 2. Custom image file (.png / .ico / .jpg / .bmp)
+        if (!string.IsNullOrWhiteSpace(customIcon))
+        {
+            string expanded = Environment.ExpandEnvironmentVariables(customIcon.Trim());
+            if (File.Exists(expanded))
+            {
+                string key = $"custom|{expanded}|{sizePx}";
+                if (_cache.TryGetValue(key, out var cachedImg)) return cachedImg;
+
+                var loaded = await Task.Run(() => TryLoadImageFileFrozen(expanded, sizePx)).ConfigureAwait(false);
+                if (loaded is not null)
+                {
+                    _cache[key] = loaded;
+                    return loaded;
+                }
+            }
+        }
+
+        // 3. Website favicon
+        if (itemType == DockItemType.Website && !string.IsNullOrWhiteSpace(targetPath))
+        {
+            string key = $"favicon|{targetPath.Trim()}";
+            if (_cache.TryGetValue(key, out var cachedFav)) return cachedFav;
+
+            var fav = await TryLoadWebsiteFaviconAsync(targetPath.Trim()).ConfigureAwait(false);
+            var resolved = fav ?? CreateGlyphTileIcon("\uE774", displayName); // Globe fallback
+            _cache[key] = resolved;
+            return resolved;
+        }
+
+        // 4. Shell shortcuts (ms-settings:...) get crisp Fluent glyphs when no explicit IconPath is provided
+        if (itemType == DockItemType.ShellTarget
+            && string.IsNullOrWhiteSpace(iconPath)
+            && !string.IsNullOrWhiteSpace(targetPath)
+            && targetPath.StartsWith("ms-settings:", StringComparison.OrdinalIgnoreCase))
+        {
+            string glyph = ResolveSettingsGlyph(targetPath);
+            string key = $"shellglyph|{glyph}|{displayName}";
+            return _cache.GetOrAdd(key, _ => CreateGlyphTileIcon(glyph, displayName));
+        }
+
+        // 5. Standard Shell extraction (.exe, .lnk, folders, UWP shell:AppsFolder\..., Recycle Bin)
+        string src = !string.IsNullOrWhiteSpace(iconPath) ? iconPath : (targetPath ?? string.Empty);
+        if (itemType == DockItemType.StoreApp
+            && !string.IsNullOrWhiteSpace(src)
+            && !src.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)
+            && !File.Exists(Environment.ExpandEnvironmentVariables(src)))
+        {
+            src = "shell:AppsFolder\\" + src;
+        }
+
+        return await GetIconAsync(src, displayName, sizePx).ConfigureAwait(false);
+    }
+
+    private static BitmapImage? TryLoadImageFileFrozen(string path, int sizePx)
+    {
+        try
+        {
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.DecodePixelWidth = sizePx;
+            bmp.UriSource = new Uri(path, UriKind.Absolute);
+            bmp.EndInit();
+            bmp.Freeze();
+            return bmp;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static async Task<ImageSource?> TryLoadWebsiteFaviconAsync(string url)
+    {
+        try
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return null;
+            if (uri.Scheme is not ("http" or "https")) return null;
+
+            string favUrl = $"https://www.google.com/s2/favicons?sz=64&domain={Uri.EscapeDataString(uri.Host)}";
+            byte[] bytes = await FaviconHttp.GetByteArrayAsync(favUrl).ConfigureAwait(false);
+            if (bytes.Length < 32) return null;
+
+            using var ms = new MemoryStream(bytes);
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.DecodePixelWidth = 64;
+            bmp.StreamSource = ms;
+            bmp.EndInit();
+            bmp.Freeze();
+            return bmp;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string ResolveSettingsGlyph(string uri)
+    {
+        string lower = uri.ToLowerInvariant();
+        if (lower.Contains("wifi")) return "\uE701";
+        if (lower.Contains("bluetooth")) return "\uE702";
+        if (lower.Contains("display")) return "\uE7F4";
+        if (lower.Contains("sound")) return "\uE767";
+        if (lower.Contains("appsfeatures")) return "\uE74C";
+        if (lower.Contains("windowsupdate")) return "\uE895";
+        return "\uE713";
+    }
+
+    public static ImageSource CreateGlyphTileIcon(string glyph, string displayName)
+    {
+        int hash = StringComparer.OrdinalIgnoreCase.GetHashCode(displayName ?? glyph);
+        Color[] palette =
+        [
+            Color.FromRgb(0x0A, 0x84, 0xFF),
+            Color.FromRgb(0x5E, 0x5C, 0xE6),
+            Color.FromRgb(0x30, 0xD1, 0x58),
+            Color.FromRgb(0xFF, 0x9F, 0x0A),
+            Color.FromRgb(0xFF, 0x37, 0x5F),
+            Color.FromRgb(0x32, 0xAD, 0xE6)
+        ];
+
+        Color baseColor = palette[Math.Abs(hash) % palette.Length];
+        Color topColor = Color.FromRgb(
+            (byte)Math.Min(255, baseColor.R + 28),
+            (byte)Math.Min(255, baseColor.G + 28),
+            (byte)Math.Min(255, baseColor.B + 28));
+
+        var bgBrush = new LinearGradientBrush(topColor, baseColor, 90.0);
+        bgBrush.Freeze();
+
+        var borderPen = new Pen(new SolidColorBrush(Color.FromArgb(0x50, 0xFF, 0xFF, 0xFF)), 1.5);
+        borderPen.Brush.Freeze();
+        borderPen.Freeze();
+
+        var group = new DrawingGroup();
+        using (var dc = group.Open())
+        {
+            dc.DrawRoundedRectangle(bgBrush, borderPen, new Rect(4, 4, 88, 88), 20, 20);
+
+            var formatted = new FormattedText(
+                glyph,
+                CultureInfo.InvariantCulture,
+                FlowDirection.LeftToRight,
+                new Typeface(new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal),
+                44,
+                Brushes.White,
+                1.0);
+
+            double x = (96 - formatted.Width) / 2.0;
+            double y = (96 - formatted.Height) / 2.0;
+            dc.DrawText(formatted, new Point(x, y));
+        }
+
+        group.Freeze();
+        var image = new DrawingImage(group);
+        image.Freeze();
+        return image;
     }
 
     public Task<ImageSource> GetIconAsync(string? path, string displayName, int sizePx = DefaultExtractSizePx)

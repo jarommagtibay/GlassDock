@@ -84,30 +84,42 @@ public sealed class ConfigService
         config.Appearance.TintStrength = Math.Clamp(config.Appearance.TintStrength, 0.5, 1.5);
     }
 
+    public static DockConfig CreateDefaultConfigStatic() => CreateDefaultConfig();
+
     private static DockConfig CreateDefaultConfig() => new()
     {
-        SchemaVersion = 1,
+        SchemaVersion = DockConfig.CurrentSchemaVersion,
         Appearance = new AppearanceConfig
         {
             Theme = ThemeMode.System,
             GlassQuality = GlassQuality.High,
+            GlassStyle = GlassStyleMode.Frosted,
             IconSize = 48.0,
             MagnificationScale = 1.6,
+            IconSpacing = 6.0,
             CornerRadius = 24.0,
             ScreenEdgeMargin = 12.0,
             BlurStrength = 1.0,
             TintStrength = 1.0,
+            WallpaperAdaptiveTint = true,
             UniformIconPlates = true,
+            MatchWindowsAccent = true,
+            CustomAccentHex = "#0A84FF",
             ReducedTransparency = false
         },
         Behavior = new BehaviorConfig
         {
             Position = DockPosition.Bottom,
             AutoHide = false,
+            AutoHideDelaySeconds = 0.45,
             ReserveScreenSpace = false,
             HideWindowsTaskbar = false,
+            ShowRunningDots = true,
+            ShowLabels = true,
+            ShowAllRunningApps = true,
             ShowOnAllMonitors = false,
-            LaunchAtStartup = false
+            LaunchAtStartup = false,
+            SettingsHotkey = "Ctrl+Alt+D"
         },
         PinnedApps = CreateDefaultPinnedApps(),
         EnabledWidgets = ["clock", "media", "quicksettings", "weather", "notes", "clipboard", "pomodoro", "sysmon"]

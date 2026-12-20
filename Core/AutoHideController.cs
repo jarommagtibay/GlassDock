@@ -13,7 +13,6 @@ internal sealed class AutoHideController : IDisposable
 {
     private const int EdgeTriggerPx = 4;
     private const int RevealDelayTicks = 1;
-    private const int HideDelayTicks = 4; // ~480ms grace period after mouse leaves
 
     private readonly DispatcherTimer _timer;
     private readonly Func<NativeMethods.RECT> _getDockRectPx;
@@ -25,6 +24,7 @@ internal sealed class AutoHideController : IDisposable
 
     private bool _enabled;
     private bool _isHidden;
+    private int _hideDelayTicks = 4;
     private int _hideGraceCounter;
     private int _revealCounter;
     private bool _disposed;
@@ -54,11 +54,12 @@ internal sealed class AutoHideController : IDisposable
         _timer.Tick += OnTick;
     }
 
-    public void SetEnabled(bool enabled)
+    public void SetEnabled(bool enabled, double hideDelaySeconds = 0.45)
     {
         if (_disposed) return;
 
         _enabled = enabled;
+        _hideDelayTicks = Math.Max(1, (int)Math.Round(Math.Clamp(hideDelaySeconds, 0.0, 1.0) / 0.12));
         _hideGraceCounter = 0;
         _revealCounter = 0;
 
@@ -118,7 +119,7 @@ internal sealed class AutoHideController : IDisposable
             if (overlapped)
             {
                 _hideGraceCounter++;
-                if (_hideGraceCounter >= HideDelayTicks)
+                if (_hideGraceCounter >= _hideDelayTicks)
                 {
                     SetHiddenState(true);
                 }

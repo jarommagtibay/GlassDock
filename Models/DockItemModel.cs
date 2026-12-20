@@ -12,54 +12,35 @@ public enum DockItemKind
     Widget
 }
 
+public sealed record AppWindowEntry(IntPtr Handle, string Title, bool IsFocused);
+
 public sealed class DockItemModel : INotifyPropertyChanged
 {
     private ImageSource? _icon;
     private bool _isRunning;
     private bool _isPinned;
+    private bool _isTargetMissing;
     private int _badgeCount;
+    private int _windowCount;
     private string _name = string.Empty;
-
-    public int BadgeCount
-    {
-        get => _badgeCount;
-        set
-        {
-            if (_badgeCount != value)
-            {
-                _badgeCount = Math.Max(0, value);
-                OnPropertyChanged();
-                OnPropertyChanged(nameof(HasBadge));
-            }
-        }
-    }
-
-    public bool HasBadge => _badgeCount > 0;
 
     public string Id { get; init; } = string.Empty;
     public DockItemKind Kind { get; set; } = DockItemKind.PinnedApp;
+    public DockItemType ItemType { get; set; } = DockItemType.ClassicApp;
     public string TargetPath { get; set; } = string.Empty;
     public string? Arguments { get; set; }
+    public string? WorkingDirectory { get; set; }
     public string? IconPath { get; set; }
+    public string? CustomIcon { get; set; }
+    public bool RunAsAdmin { get; set; }
+    public bool OpenNewInstance { get; set; }
     public bool IsUwp { get; set; }
 
     public int ProcessId { get; set; }
     public string ProcessName { get; set; } = string.Empty;
     public List<IntPtr> WindowHandles { get; } = [];
+    public List<AppWindowEntry> Windows { get; } = [];
     public IntPtr ActiveWindowHandle { get; set; }
-
-    public bool IsPinned
-    {
-        get => _isPinned;
-        set
-        {
-            if (_isPinned != value)
-            {
-                _isPinned = value;
-                OnPropertyChanged();
-            }
-        }
-    }
 
     public string Name
     {
@@ -70,9 +51,22 @@ public sealed class DockItemModel : INotifyPropertyChanged
             {
                 _name = value;
                 OnPropertyChanged();
+                OnPropertyChanged(nameof(TooltipLabel));
             }
         }
     }
+
+    public string TooltipLabel => _isTargetMissing ? "Can't find this app" : _name;
+
+    public string TypeCaption => ItemType switch
+    {
+        DockItemType.StoreApp => "Store app",
+        DockItemType.Folder => "Folder",
+        DockItemType.File => "File",
+        DockItemType.Website => "Website",
+        DockItemType.ShellTarget => "Windows setting",
+        _ => "App"
+    };
 
     public ImageSource? Icon
     {
@@ -96,14 +90,78 @@ public sealed class DockItemModel : INotifyPropertyChanged
             {
                 _isRunning = value;
                 OnPropertyChanged();
+                OnPropertyChanged(nameof(Dot1Visible));
+                OnPropertyChanged(nameof(Dot2Visible));
+                OnPropertyChanged(nameof(Dot3Visible));
             }
         }
     }
 
+    public int WindowCount
+    {
+        get => _windowCount;
+        set
+        {
+            if (_windowCount != value)
+            {
+                _windowCount = Math.Max(0, value);
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(Dot1Visible));
+                OnPropertyChanged(nameof(Dot2Visible));
+                OnPropertyChanged(nameof(Dot3Visible));
+            }
+        }
+    }
+
+    public bool Dot1Visible => _isRunning && _windowCount >= 1;
+    public bool Dot2Visible => _isRunning && _windowCount >= 2;
+    public bool Dot3Visible => _isRunning && _windowCount >= 3;
+
+    public bool IsPinned
+    {
+        get => _isPinned;
+        set
+        {
+            if (_isPinned != value)
+            {
+                _isPinned = value;
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    public bool IsTargetMissing
+    {
+        get => _isTargetMissing;
+        set
+        {
+            if (_isTargetMissing != value)
+            {
+                _isTargetMissing = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(TooltipLabel));
+            }
+        }
+    }
+
+    public int BadgeCount
+    {
+        get => _badgeCount;
+        set
+        {
+            if (_badgeCount != value)
+            {
+                _badgeCount = Math.Max(0, value);
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(HasBadge));
+            }
+        }
+    }
+
+    public bool HasBadge => _badgeCount > 0;
+
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    private void OnPropertyChanged([CallerMemberName] string? propertyName = null)
-    {
+    private void OnPropertyChanged([CallerMemberName] string? propertyName = null) =>
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
-    }
 }

@@ -15,6 +15,7 @@ public sealed record RunningAppGroup(
     string ProcessName,
     int PrimaryProcessId,
     List<IntPtr> WindowHandles,
+    List<AppWindowEntry> Windows,
     IntPtr ActiveWindowHandle);
 
 /// <summary>
@@ -176,7 +177,7 @@ public sealed class RunningAppsService : IDisposable
     private List<RunningAppGroup> EnumerateRunningApps()
     {
         IntPtr foregroundHwnd = NativeMethods.GetForegroundWindow();
-        var grouped = new Dictionary<string, (string DisplayName, string ExePath, string ProcName, int Pid, List<IntPtr> Handles, IntPtr ActiveHwnd)>(
+        var grouped = new Dictionary<string, (string DisplayName, string ExePath, string ProcName, int Pid, List<IntPtr> Handles, List<AppWindowEntry> Windows, IntPtr ActiveHwnd)>(
             StringComparer.OrdinalIgnoreCase);
 
         NativeMethods.EnumWindows((hwnd, _) =>
@@ -222,11 +223,12 @@ public sealed class RunningAppsService : IDisposable
                 if (!grouped.TryGetValue(groupKey, out var entry))
                 {
                     string displayName = DeriveFriendlyAppName(exePath, procName, title);
-                    entry = (displayName, exePath, procName, (int)pid, new List<IntPtr>(), hwnd);
+                    entry = (displayName, exePath, procName, (int)pid, new List<IntPtr>(), new List<AppWindowEntry>(), hwnd);
                     grouped[groupKey] = entry;
                 }
 
                 entry.Handles.Add(hwnd);
+                entry.Windows.Add(new AppWindowEntry(hwnd, string.IsNullOrWhiteSpace(title) ? entry.DisplayName : title, hwnd == foregroundHwnd));
                 if (hwnd == foregroundHwnd)
                 {
                     grouped[groupKey] = entry with { ActiveHwnd = hwnd };
@@ -248,6 +250,7 @@ public sealed class RunningAppsService : IDisposable
                 kvp.Value.ProcName,
                 kvp.Value.Pid,
                 kvp.Value.Handles,
+                kvp.Value.Windows,
                 kvp.Value.ActiveHwnd))
             .ToList();
     }
@@ -395,15 +398,64 @@ public sealed class RunningAppsService : IDisposable
     }
 
     /// <summary>
-    /// Standard macOS/Windows dock click behavior:
+    /// Validates whether a configured dock item's target currently exists on disk.
+    /// Website, ShellTarget, and StoreApp entries are always treated as valid.
+    /// </summary>
+    public static bool ValidateTargetExists(DockItemType type, string? targetPath)
+    {
+        if (string.IsNullOrWhiteSpace(targetPath)) return false;
+
+        string trimmed = targetPath.Trim();
+        if (type is DockItemType.Website or DockItemType.ShellTarget or DockItemType.StoreApp)
+        {
+            return true;
+        }
+
+        if (trimmed.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("ms-settings:", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        string expanded = Environment.ExpandEnvironmentVariables(trimmed);
+        if (File.Exists(expanded) || Directory.Exists(expanded)) return true;
+
+        // Also resolve bare executable names on PATH (e.g., wt.exe, cmd.exe, calc.exe)
+        if (!expanded.Contains(Path.DirectorySeparatorChar) && !expanded.Contains(Path.AltDirectorySeparatorChar))
+        {
+            string? pathEnv = Environment.GetEnvironmentVariable("PATH");
+            if (!string.IsNullOrEmpty(pathEnv))
+            {
+                foreach (string dir in pathEnv.Split(';', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    try
+                    {
+                        if (File.Exists(Path.Combine(dir.Trim(), expanded))) return true;
+                    }
+                    catch
+                    {
+                        // Ignore malformed PATH entries.
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Standard dock click behavior:
+    /// - Force new instance (middle-click / Ctrl+click / OpenNewInstance) -> launch
     /// - Not running -> launch
     /// - Running & focused -> minimize
     /// - Running & unfocused/minimized -> restore & focus
     /// Returns true if a launch was initiated (so caller plays bounce animation).
     /// </summary>
-    public bool HandleDockItemClick(DockItemModel item)
+    public bool HandleDockItemClick(DockItemModel item, bool forceNewInstance = false)
     {
-        if (!item.IsRunning || item.WindowHandles.Count == 0)
+        if (forceNewInstance || item.OpenNewInstance || !item.IsRunning || item.WindowHandles.Count == 0)
         {
             LaunchItem(item);
             return true;
@@ -432,6 +484,11 @@ public sealed class RunningAppsService : IDisposable
         return false;
     }
 
+    /// <summary>
+    /// Safe launcher for all 6 dock item types.
+    /// Keeps arguments strictly separate, never runs user text as a shell command,
+    /// expands environment variables safely, and elevates ONLY if RunAsAdmin is ticked.
+    /// </summary>
     public static void LaunchItem(DockItemModel item)
     {
         try
@@ -439,24 +496,96 @@ public sealed class RunningAppsService : IDisposable
             if (string.IsNullOrWhiteSpace(item.TargetPath)) return;
 
             string expanded = Environment.ExpandEnvironmentVariables(item.TargetPath.Trim());
+            string? workDir = string.IsNullOrWhiteSpace(item.WorkingDirectory)
+                ? null
+                : Environment.ExpandEnvironmentVariables(item.WorkingDirectory.Trim());
 
-            if (item.IsUwp || expanded.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
+            if (workDir is not null && !Directory.Exists(workDir)) workDir = null;
+
+            switch (item.ItemType)
             {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = "explorer.exe",
-                    Arguments = expanded,
-                    UseShellExecute = true
-                });
-                return;
+                case DockItemType.Website:
+                    if (!Uri.TryCreate(expanded, UriKind.Absolute, out var uri)
+                        || uri.Scheme is not ("http" or "https"))
+                    {
+                        Logger.Warn($"Blocked launching non-http(s) website target '{expanded}'.");
+                        return;
+                    }
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = uri.AbsoluteUri,
+                        UseShellExecute = true
+                    });
+                    return;
+
+                case DockItemType.StoreApp:
+                    string appTarget = expanded.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)
+                        ? expanded
+                        : $"shell:AppsFolder\\{expanded}";
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "explorer.exe",
+                        Arguments = appTarget,
+                        UseShellExecute = true
+                    });
+                    return;
+
+                case DockItemType.ShellTarget:
+                    if (expanded.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Process.Start(new ProcessStartInfo
+                        {
+                            FileName = "explorer.exe",
+                            Arguments = expanded,
+                            UseShellExecute = true
+                        });
+                    }
+                    else
+                    {
+                        Process.Start(new ProcessStartInfo
+                        {
+                            FileName = expanded,
+                            UseShellExecute = true
+                        });
+                    }
+                    return;
+
+                case DockItemType.Folder:
+                case DockItemType.File:
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = expanded,
+                        WorkingDirectory = workDir ?? string.Empty,
+                        UseShellExecute = true
+                    });
+                    return;
+
+                default:
+                    if (item.IsUwp || expanded.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Process.Start(new ProcessStartInfo
+                        {
+                            FileName = "explorer.exe",
+                            Arguments = expanded,
+                            UseShellExecute = true
+                        });
+                        return;
+                    }
+
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = expanded,
+                        Arguments = item.Arguments ?? string.Empty,
+                        WorkingDirectory = workDir ?? (File.Exists(expanded) ? Path.GetDirectoryName(expanded) ?? string.Empty : string.Empty),
+                        UseShellExecute = true
+                    };
+                    if (item.RunAsAdmin)
+                    {
+                        psi.Verb = "runas";
+                    }
+                    Process.Start(psi);
+                    return;
             }
-
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = expanded,
-                Arguments = item.Arguments ?? string.Empty,
-                UseShellExecute = true
-            });
         }
         catch (Exception ex)
         {

@@ -29,8 +29,8 @@ public partial class DockWindow : Window
     private const double SideMarginDip = 48.0;
     private const double TopHeadroomDip = 72.0;
     private const double BottomShadowMarginDip = 44.0;
-    private const string InternalDragFormat = "GlassDock.PinnedApp";
     private const int QuickLauncherHotkeyId = 0x4744;
+    private const int SettingsHotkeyId = 0x4745;
 
     private readonly DockConfig _config;
     private readonly ConfigService _configService;
@@ -49,58 +49,46 @@ public partial class DockWindow : Window
     private WidgetPopupWindow? _activeWidgetPopup;
     private QuickLauncherWindow? _quickLauncher;
     private SettingsWindow? _settingsWindow;
-    private bool _hotkeyRegistered;
+    private bool _launcherHotkeyRegistered;
+    private bool _settingsHotkeyRegistered;
     private bool _isClosing;
     private bool _isSyncingPosition;
     private bool _isAutoHidden;
     private bool _isContextMenuOpen;
-    private Point _dragStartPoint;
-    private DockItemModel? _dragCandidate;
-    private bool _dragInProgress;
 
     public ObservableCollection<DockItemModel> PinnedItems { get; } = [];
     public ObservableCollection<DockItemModel> RunningItems { get; } = [];
     public ObservableCollection<DockWidgetSlot> WidgetSlots { get; } = [];
     public ObservableCollection<DockItemModel> SystemItems { get; } = [];
 
-    public static readonly DependencyProperty IconSizeProperty =
-        DependencyProperty.Register(
-            nameof(IconSize),
-            typeof(double),
-            typeof(DockWindow),
-            new PropertyMetadata(48.0));
+    public IReadOnlyList<WidgetDescriptor> AvailableWidgets => _widgetManager.AvailableWidgets;
 
-    public double IconSize
-    {
-        get => (double)GetValue(IconSizeProperty);
-        set => SetValue(IconSizeProperty, value);
-    }
+    public static readonly DependencyProperty IconSizeProperty =
+        DependencyProperty.Register(nameof(IconSize), typeof(double), typeof(DockWindow), new PropertyMetadata(48.0));
+
+    public static readonly DependencyProperty IconSlotMarginProperty =
+        DependencyProperty.Register(nameof(IconSlotMargin), typeof(Thickness), typeof(DockWindow), new PropertyMetadata(new Thickness(3, 0, 3, 0)));
 
     public static readonly DependencyProperty DockOrientationProperty =
-        DependencyProperty.Register(
-            nameof(DockOrientation),
-            typeof(Orientation),
-            typeof(DockWindow),
-            new PropertyMetadata(Orientation.Horizontal));
-
-    public Orientation DockOrientation
-    {
-        get => (Orientation)GetValue(DockOrientationProperty);
-        set => SetValue(DockOrientationProperty, value);
-    }
+        DependencyProperty.Register(nameof(DockOrientation), typeof(Orientation), typeof(DockWindow), new PropertyMetadata(Orientation.Horizontal));
 
     public static readonly DependencyProperty UseUniformIconPlatesProperty =
-        DependencyProperty.Register(
-            nameof(UseUniformIconPlates),
-            typeof(bool),
-            typeof(DockWindow),
-            new PropertyMetadata(true));
+        DependencyProperty.Register(nameof(UseUniformIconPlates), typeof(bool), typeof(DockWindow), new PropertyMetadata(true));
 
-    public bool UseUniformIconPlates
-    {
-        get => (bool)GetValue(UseUniformIconPlatesProperty);
-        set => SetValue(UseUniformIconPlatesProperty, value);
-    }
+    public static readonly DependencyProperty ShowRunningDotsProperty =
+        DependencyProperty.Register(nameof(ShowRunningDots), typeof(bool), typeof(DockWindow), new PropertyMetadata(true));
+
+    public static readonly DependencyProperty ShowLabelsProperty =
+        DependencyProperty.Register(nameof(ShowLabels), typeof(bool), typeof(DockWindow), new PropertyMetadata(true));
+
+    public double IconSize { get => (double)GetValue(IconSizeProperty); set => SetValue(IconSizeProperty, value); }
+    public Thickness IconSlotMargin { get => (Thickness)GetValue(IconSlotMarginProperty); set => SetValue(IconSlotMarginProperty, value); }
+    public Orientation DockOrientation { get => (Orientation)GetValue(DockOrientationProperty); set => SetValue(DockOrientationProperty, value); }
+    public bool UseUniformIconPlates { get => (bool)GetValue(UseUniformIconPlatesProperty); set => SetValue(UseUniformIconPlatesProperty, value); }
+    public bool ShowRunningDots { get => (bool)GetValue(ShowRunningDotsProperty); set => SetValue(ShowRunningDotsProperty, value); }
+    public bool ShowLabels { get => (bool)GetValue(ShowLabelsProperty); set => SetValue(ShowLabelsProperty, value); }
+
+    private bool HasActiveWidgetPopup { get; set; }
 
     public DockWindow(
         DockConfig config,
@@ -128,10 +116,7 @@ public partial class DockWindow : Window
 
         InitializeComponent();
 
-        IconSize = _config.Appearance.IconSize;
-        UseUniformIconPlates = _config.Appearance.UniformIconPlates;
-        _animationController.Configure(_config.Appearance.IconSize, _config.Appearance.MagnificationScale);
-        ApplyCornerRadius(_config.Appearance.CornerRadius);
+        ApplyAppearanceProperties();
         ApplyDockOrientation();
 #if DEBUG
         StyleGalleryMenuItem.Visibility = Visibility.Visible;
@@ -154,31 +139,72 @@ public partial class DockWindow : Window
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
     }
 
-    private bool HasActiveWidgetPopup { get; set; }
-
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
-
         WindowBackdropHelper.ApplyDockWindowStyles(this, clickThrough: false);
 
         _hwndSource = PresentationSource.FromVisual(this) as HwndSource;
         _hwndSource?.AddHook(WndProc);
 
-        // Register global Alt+Space hotkey on the primary dock instance only
         if (_isPrimaryInstance && _hwndSource is not null)
         {
-            _hotkeyRegistered = NativeMethods.RegisterHotKey(
+            _launcherHotkeyRegistered = NativeMethods.RegisterHotKey(
                 _hwndSource.Handle,
                 QuickLauncherHotkeyId,
                 NativeMethods.MOD_ALT | NativeMethods.MOD_NOREPEAT,
                 NativeMethods.VK_SPACE);
 
-            if (!_hotkeyRegistered)
+            RegisterSettingsHotkey();
+        }
+    }
+
+    public void RegisterSettingsHotkey()
+    {
+        if (!_isPrimaryInstance || _hwndSource is null) return;
+
+        if (_settingsHotkeyRegistered)
+        {
+            NativeMethods.UnregisterHotKey(_hwndSource.Handle, SettingsHotkeyId);
+            _settingsHotkeyRegistered = false;
+        }
+
+        if (TryParseHotkey(_config.Behavior.SettingsHotkey, out uint mods, out uint vk))
+        {
+            _settingsHotkeyRegistered = NativeMethods.RegisterHotKey(
+                _hwndSource.Handle,
+                SettingsHotkeyId,
+                mods | NativeMethods.MOD_NOREPEAT,
+                vk);
+
+            if (!_settingsHotkeyRegistered)
             {
-                Logger.Warn("Could not register Alt+Space hotkey (may already be in use by another app).");
+                Logger.Warn($"Could not register Settings hotkey '{_config.Behavior.SettingsHotkey}'.");
             }
         }
+    }
+
+    private static bool TryParseHotkey(string? text, out uint modifiers, out uint vk)
+    {
+        modifiers = 0;
+        vk = 0;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+
+        foreach (string raw in text.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (raw.Equals("Ctrl", StringComparison.OrdinalIgnoreCase) || raw.Equals("Control", StringComparison.OrdinalIgnoreCase))
+                modifiers |= 0x0002; // MOD_CONTROL
+            else if (raw.Equals("Alt", StringComparison.OrdinalIgnoreCase))
+                modifiers |= 0x0001; // MOD_ALT
+            else if (raw.Equals("Shift", StringComparison.OrdinalIgnoreCase))
+                modifiers |= 0x0004; // MOD_SHIFT
+            else if (raw.Equals("Win", StringComparison.OrdinalIgnoreCase))
+                modifiers |= 0x0008; // MOD_WIN
+            else if (Enum.TryParse<Key>(raw, ignoreCase: true, out var key))
+                vk = (uint)KeyInterop.VirtualKeyFromKey(key);
+        }
+
+        return modifiers != 0 && vk != 0;
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
@@ -189,19 +215,11 @@ public partial class DockWindow : Window
             SyncWidgetsFromConfig();
             ApplyTheme(_themeService.CurrentPalette);
 
-            // Wait for layout pass to measure exact pill size before positioning & syncing backdrop.
             await Dispatcher.InvokeAsync(PositionDockAndSyncBackdrop, System.Windows.Threading.DispatcherPriority.Loaded);
-
-            // Load icons asynchronously without blocking the UI thread.
             await LoadAllIconsAsync();
 
-            // Apply Stage 4 behavior settings (taskbar hide, AppBar, auto-hide).
             ApplyBehaviorSettings();
-
-            // Start event-driven Win32 running-window tracking.
             _runningAppsService.Start();
-
-            // Trim startup working set once after initial load to keep idle RAM lean.
             TrimWorkingSetOnce();
         }
         catch (Exception ex)
@@ -210,62 +228,98 @@ public partial class DockWindow : Window
         }
     }
 
+    private void ApplyAppearanceProperties()
+    {
+        IconSize = _config.Appearance.IconSize;
+        UseUniformIconPlates = _config.Appearance.UniformIconPlates;
+        ShowRunningDots = _config.Behavior.ShowRunningDots;
+        ShowLabels = _config.Behavior.ShowLabels;
+
+        double halfGap = _config.Appearance.IconSpacing / 2.0;
+        bool isVertical = _config.Behavior.Position is DockPosition.Left or DockPosition.Right;
+        IconSlotMargin = isVertical ? new Thickness(0, halfGap, 0, halfGap) : new Thickness(halfGap, 0, halfGap, 0);
+
+        _animationController.Configure(_config.Appearance.IconSize, _config.Appearance.MagnificationScale);
+        DockPillBorder.CornerRadius = new CornerRadius(_config.Appearance.CornerRadius);
+    }
+
     private void PopulateStaticItems()
     {
+        // Build pinned items strictly from visible config entries in exact user order
+        var existingById = PinnedItems.ToDictionary(p => p.Id, StringComparer.OrdinalIgnoreCase);
         PinnedItems.Clear();
+
         foreach (var app in _config.PinnedApps)
         {
-            PinnedItems.Add(new DockItemModel
+            if (!app.Visible) continue;
+
+            bool missing = !RunningAppsService.ValidateTargetExists(app.Type, app.TargetPath);
+            existingById.TryGetValue(app.Id, out var prev);
+
+            var model = new DockItemModel
             {
                 Id = app.Id,
                 Kind = DockItemKind.PinnedApp,
+                ItemType = app.Type,
                 IsPinned = true,
                 Name = app.Name,
                 TargetPath = app.TargetPath,
                 Arguments = app.Arguments,
+                WorkingDirectory = app.WorkingDirectory,
                 IconPath = app.IconPath,
-                IsUwp = app.IsUwp
-            });
+                CustomIcon = app.CustomIcon,
+                RunAsAdmin = app.RunAsAdmin,
+                OpenNewInstance = app.OpenNewInstance,
+                IsUwp = app.IsUwp || app.Type == DockItemType.StoreApp,
+                IsTargetMissing = missing,
+                Icon = prev?.Icon
+            };
+
+            PinnedItems.Add(model);
         }
 
-        SystemItems.Clear();
-
-        string downloadsPath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "Downloads");
-
-        SystemItems.Add(new DockItemModel
+        if (SystemItems.Count == 0)
         {
-            Id = "system-downloads",
-            Kind = DockItemKind.SystemStack,
-            Name = "Downloads",
-            TargetPath = downloadsPath
-        });
+            string downloadsPath = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                "Downloads");
 
-        SystemItems.Add(new DockItemModel
-        {
-            Id = "system-recycle-bin",
-            Kind = DockItemKind.SystemStack,
-            Name = "Recycle Bin",
-            TargetPath = "shell:RecycleBinFolder"
-        });
+            SystemItems.Add(new DockItemModel
+            {
+                Id = "system-downloads",
+                Kind = DockItemKind.SystemStack,
+                ItemType = DockItemType.Folder,
+                Name = "Downloads",
+                TargetPath = downloadsPath
+            });
+
+            SystemItems.Add(new DockItemModel
+            {
+                Id = "system-recycle-bin",
+                Kind = DockItemKind.SystemStack,
+                ItemType = DockItemType.ShellTarget,
+                Name = "Recycle Bin",
+                TargetPath = "shell:RecycleBinFolder"
+            });
+        }
     }
 
     private async Task LoadAllIconsAsync()
     {
         var allItems = PinnedItems.Concat(SystemItems).ToList();
-
-        // Extract DPI-aware icon size (at least 96px so icons remain sharp even at 1.6x magnification).
         var dpi = VisualTreeHelper.GetDpi(this);
         int extractPx = Math.Max(96, (int)Math.Ceiling(IconSize * 1.6 * Math.Max(dpi.DpiScaleX, dpi.DpiScaleY)));
 
         var tasks = allItems.Select(async item =>
         {
-            string iconSourcePath = !string.IsNullOrWhiteSpace(item.IconPath)
-                ? item.IconPath
-                : item.TargetPath;
+            var icon = await _iconCacheService.GetItemIconAsync(
+                item.ItemType,
+                item.TargetPath,
+                item.IconPath,
+                item.CustomIcon,
+                item.Name,
+                extractPx);
 
-            var icon = await _iconCacheService.GetIconAsync(iconSourcePath, item.Name, extractPx);
             if (!_isClosing)
             {
                 await Dispatcher.InvokeAsync(() => item.Icon = icon);
@@ -275,30 +329,15 @@ public partial class DockWindow : Window
         await Task.WhenAll(tasks);
     }
 
-    private void ApplyCornerRadius(double radius)
-    {
-        DockPillBorder.CornerRadius = new CornerRadius(radius);
-    }
-
     private void OnThemeChanged(object? sender, DockThemePalette palette)
     {
-        if (Dispatcher.CheckAccess())
-        {
-            ApplyTheme(palette);
-        }
-        else
-        {
-            Dispatcher.BeginInvoke(() => ApplyTheme(palette));
-        }
+        if (Dispatcher.CheckAccess()) ApplyTheme(palette);
+        else Dispatcher.BeginInvoke(() => ApplyTheme(palette));
     }
 
     private void ApplyTheme(DockThemePalette palette)
     {
         if (_isClosing) return;
-
-        ToggleTransparencyMenuItem.Header = _config.Appearance.ReducedTransparency
-            ? "Reduced Transparency (On)"
-            : "Reduced Transparency (Off)";
 
         bool wantAcrylic = palette.EffectiveQuality == GlassQuality.High;
         bool acrylicEnabled = _backdropWindow.SetAcrylicEnabled(wantAcrylic, palette.AcrylicTintColor);
@@ -323,10 +362,8 @@ public partial class DockWindow : Window
         _animationController.RefreshSlotCenters(DockContentPanel);
     }
 
-    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
-    {
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e) =>
         Dispatcher.BeginInvoke(PositionDockAndSyncBackdrop);
-    }
 
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
     {
@@ -336,11 +373,7 @@ public partial class DockWindow : Window
 
     private void PositionDockAndSyncBackdrop()
     {
-        if (_isClosing || !IsLoaded || ActualWidth <= 0 || ActualHeight <= 0)
-        {
-            return;
-        }
-
+        if (_isClosing || !IsLoaded || ActualWidth <= 0 || ActualHeight <= 0) return;
         if (_isSyncingPosition) return;
         _isSyncingPosition = true;
 
@@ -387,19 +420,11 @@ public partial class DockWindow : Window
                     break;
             }
 
-            // Snap window placement to physical pixels to eliminate sub-pixel blur.
             double windowLeftDip = Math.Round((pillLeftDip - SideMarginDip) * dpiX) / dpiX;
             double windowTopDip = Math.Round((pillTopDip - TopHeadroomDip) * dpiY) / dpiY;
 
-            if (Math.Abs(Left - windowLeftDip) > 0.25)
-            {
-                Left = windowLeftDip;
-            }
-
-            if (Math.Abs(Top - windowTopDip) > 0.25)
-            {
-                Top = windowTopDip;
-            }
+            if (Math.Abs(Left - windowLeftDip) > 0.25) Left = windowLeftDip;
+            if (Math.Abs(Top - windowTopDip) > 0.25) Top = windowTopDip;
 
             SyncBackdropToPill();
         }
@@ -411,10 +436,7 @@ public partial class DockWindow : Window
 
     private void SyncBackdropToPill()
     {
-        if (_isClosing || !IsLoaded || _isAutoHidden || !_backdropWindow.IsAcrylicActive)
-        {
-            return;
-        }
+        if (_isClosing || !IsLoaded || _isAutoHidden || !_backdropWindow.IsAcrylicActive) return;
 
         double pillWidthDip = DockPillBorder.ActualWidth;
         double pillHeightDip = DockPillBorder.ActualHeight;
@@ -449,10 +471,19 @@ public partial class DockWindow : Window
         {
             Dispatcher.BeginInvoke(UpdateAppBarReservation);
         }
-        else if (msg == NativeMethods.WM_HOTKEY && wParam.ToInt32() == QuickLauncherHotkeyId)
+        else if (msg == NativeMethods.WM_HOTKEY)
         {
-            handled = true;
-            Dispatcher.BeginInvoke(ToggleQuickLauncher);
+            int id = wParam.ToInt32();
+            if (id == QuickLauncherHotkeyId)
+            {
+                handled = true;
+                Dispatcher.BeginInvoke(ToggleQuickLauncher);
+            }
+            else if (id == SettingsHotkeyId)
+            {
+                handled = true;
+                Dispatcher.BeginInvoke(() => OpenSettingsWindow());
+            }
         }
 
         return IntPtr.Zero;
@@ -464,39 +495,38 @@ public partial class DockWindow : Window
 
         if (_isPrimaryInstance)
         {
-            // Taskbar hide/restore (crash-safe via TaskbarHelper)
             TaskbarHelper.SetTaskbarHidden(_config.Behavior.HideWindowsTaskbar);
+            RegisterSettingsHotkey();
         }
 
-        // AppBar space reservation (mutually exclusive with AutoHide)
         if (_config.Behavior.ReserveScreenSpace && _config.Behavior.AutoHide)
         {
             _config.Behavior.AutoHide = false;
         }
 
+        ApplyAppearanceProperties();
         ApplyDockOrientation();
-        if (_isPrimaryInstance)
-        {
-            UpdateAppBarReservation();
-        }
-        _autoHideController.SetEnabled(_config.Behavior.AutoHide);
-        UpdateBehaviorMenuHeaders();
+        if (_isPrimaryInstance) UpdateAppBarReservation();
+        _autoHideController.SetEnabled(_config.Behavior.AutoHide, _config.Behavior.AutoHideDelaySeconds);
         PositionDockAndSyncBackdrop();
     }
 
-    public void ReloadFromConfig()
+    public void ReloadFromConfig(bool reloadItems = true, bool reloadWidgets = true)
     {
         if (_isClosing) return;
 
-        IconSize = _config.Appearance.IconSize;
-        UseUniformIconPlates = _config.Appearance.UniformIconPlates;
-        _animationController.Configure(_config.Appearance.IconSize, _config.Appearance.MagnificationScale);
-        ApplyCornerRadius(_config.Appearance.CornerRadius);
+        ApplyAppearanceProperties();
+        if (reloadItems)
+        {
+            PopulateStaticItems();
+            _ = LoadAllIconsAsync();
+        }
+        if (reloadWidgets)
+        {
+            SyncWidgetsFromConfig();
+        }
 
-        PopulateStaticItems();
-        SyncWidgetsFromConfig();
         ApplyBehaviorSettings();
-        _ = LoadAllIconsAsync();
         _runningAppsService.RefreshNow();
     }
 
@@ -510,12 +540,18 @@ public partial class DockWindow : Window
             DockSeparatorBorder.Width = 38;
             DockSeparatorBorder.Height = 1;
             DockSeparatorBorder.Margin = new Thickness(0, 6, 0, 6);
+            RunningAppsSeparator.Width = 34;
+            RunningAppsSeparator.Height = 1;
+            RunningAppsSeparator.Margin = new Thickness(0, 6, 0, 6);
         }
         else
         {
             DockSeparatorBorder.Width = 1;
             DockSeparatorBorder.Height = 38;
             DockSeparatorBorder.Margin = new Thickness(6, 0, 6, 6);
+            RunningAppsSeparator.Width = 1;
+            RunningAppsSeparator.Height = 34;
+            RunningAppsSeparator.Margin = new Thickness(6, 0, 6, 6);
         }
     }
 
@@ -529,13 +565,6 @@ public partial class DockWindow : Window
         }
 
         return WindowBackdropHelper.GetPrimaryMonitorRects();
-    }
-
-    private void UpdateBehaviorMenuHeaders()
-    {
-        ToggleAutoHideMenuItem.Header = _config.Behavior.AutoHide ? "Auto-Hide Dock (On)" : "Auto-Hide Dock (Off)";
-        ToggleAppBarMenuItem.Header = _config.Behavior.ReserveScreenSpace ? "Reserve Screen Space (On)" : "Reserve Screen Space (Off)";
-        ToggleHideTaskbarMenuItem.Header = _config.Behavior.HideWindowsTaskbar ? "Hide Windows Taskbar (On)" : "Hide Windows Taskbar (Off)";
     }
 
     private void UpdateAppBarReservation()
@@ -552,7 +581,7 @@ public partial class DockWindow : Window
         if (hwnd == IntPtr.Zero) return;
 
         var dpi = VisualTreeHelper.GetDpi(this);
-        var (_, monBoundsPx) = WindowBackdropHelper.GetPrimaryMonitorRects();
+        var (_, monBoundsPx) = GetAssignedMonitorRects();
         double pillThicknessDip = (DockPillBorder.ActualHeight > 0 ? DockPillBorder.ActualHeight : IconSize + 20.0)
                                 + _config.Appearance.ScreenEdgeMargin + 6.0;
         int thicknessPx = (int)Math.Round(pillThicknessDip * dpi.DpiScaleY);
@@ -562,13 +591,9 @@ public partial class DockWindow : Window
 
     private NativeMethods.RECT GetDockPillScreenRectPx()
     {
-        if (!IsLoaded || DockPillBorder.ActualWidth <= 0 || DockPillBorder.ActualHeight <= 0)
-        {
-            return default;
-        }
+        if (!IsLoaded || DockPillBorder.ActualWidth <= 0 || DockPillBorder.ActualHeight <= 0) return default;
 
         var dpi = VisualTreeHelper.GetDpi(this);
-        // Compute un-slid resting screen rect even while currently hidden
         Point topLeft = DockPillBorder.PointToScreen(new Point(0, -DockSlideTransform.Y));
         int w = (int)Math.Round(DockPillBorder.ActualWidth * dpi.DpiScaleX);
         int h = (int)Math.Round(DockPillBorder.ActualHeight * dpi.DpiScaleY);
@@ -638,91 +663,44 @@ public partial class DockWindow : Window
         DockSlideTransform.BeginAnimation(targetProp, anim);
     }
 
-    private void OnOpenStyleGalleryClick(object sender, RoutedEventArgs e)
+    public void OpenSettingsWindow(string? editItemId = null)
     {
-        (Application.Current as App)?.OpenStyleGallery();
-    }
+        if (_isClosing) return;
 
-    private void OnOpenSettingsClick(object sender, RoutedEventArgs e)
-    {
         if (_settingsWindow is not null && _settingsWindow.IsLoaded)
         {
             _settingsWindow.Activate();
+            if (!string.IsNullOrWhiteSpace(editItemId))
+            {
+                _settingsWindow.FocusAndEditItem(editItemId);
+            }
             return;
         }
 
+        var app = Application.Current as App;
+        var settingsSvc = app?.SettingsService;
+        if (settingsSvc is null) return;
+
         _settingsWindow = new SettingsWindow(
-            _config,
-            _configService,
+            settingsSvc,
+            _iconCacheService,
             _widgetManager.AvailableWidgets,
-            () => (Application.Current as App)?.RefreshAllDocksFromSettings());
+            category => app?.RefreshAllDocksFromSettings(category));
 
         _settingsWindow.Closed += (_, _) => _settingsWindow = null;
         _settingsWindow.Show();
-    }
 
-    private void OnOpenQuickLauncherClick(object sender, RoutedEventArgs e)
-    {
-        ToggleQuickLauncher();
-    }
-
-    private async void OnToggleAutoHideClick(object sender, RoutedEventArgs e)
-    {
-        try
+        if (!string.IsNullOrWhiteSpace(editItemId))
         {
-            _config.Behavior.AutoHide = !_config.Behavior.AutoHide;
-            if (_config.Behavior.AutoHide) _config.Behavior.ReserveScreenSpace = false;
-            ApplyBehaviorSettings();
-            await _configService.SaveAsync(_config);
-        }
-        catch (Exception ex)
-        {
-            Logger.Error("Failed toggling Auto-Hide.", ex);
+            _settingsWindow.FocusAndEditItem(editItemId);
         }
     }
 
-    private async void OnToggleAppBarClick(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            _config.Behavior.ReserveScreenSpace = !_config.Behavior.ReserveScreenSpace;
-            if (_config.Behavior.ReserveScreenSpace) _config.Behavior.AutoHide = false;
-            ApplyBehaviorSettings();
-            await _configService.SaveAsync(_config);
-        }
-        catch (Exception ex)
-        {
-            Logger.Error("Failed toggling AppBar reservation.", ex);
-        }
-    }
-
-    private async void OnToggleHideTaskbarClick(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            _config.Behavior.HideWindowsTaskbar = !_config.Behavior.HideWindowsTaskbar;
-            ApplyBehaviorSettings();
-            await _configService.SaveAsync(_config);
-        }
-        catch (Exception ex)
-        {
-            Logger.Error("Failed toggling Hide Windows Taskbar.", ex);
-        }
-    }
-
-    private static void TrimWorkingSetOnce()
-    {
-        try
-        {
-            GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
-            using var proc = Process.GetCurrentProcess();
-            NativeMethods.SetProcessWorkingSetSize(proc.Handle, new IntPtr(-1), new IntPtr(-1));
-        }
-        catch
-        {
-            // Non-critical optimization.
-        }
-    }
+    private void OnOpenSettingsClick(object sender, RoutedEventArgs e) => OpenSettingsWindow();
+    private void OnOpenQuickLauncherClick(object sender, RoutedEventArgs e) => ToggleQuickLauncher();
+    private void OnOpenStyleGalleryClick(object sender, RoutedEventArgs e) => (Application.Current as App)?.OpenStyleGallery();
+    private void OnReloadDockClick(object sender, RoutedEventArgs e) => (Application.Current as App)?.RefreshAllDocksFromSettings("All");
+    private void OnExitClick(object sender, RoutedEventArgs e) => Close();
 
     private void OnDockItemLoaded(object sender, RoutedEventArgs e)
     {
@@ -730,15 +708,31 @@ public partial class DockWindow : Window
 
         if (slot.ToolTip is ToolTip tip)
         {
-            tip.CustomPopupPlacementCallback = (popupSize, targetSize, offset) =>
-                CenterToolTipAboveIcon(popupSize, targetSize, offset);
+            tip.CustomPopupPlacementCallback = CenterToolTipAboveIcon;
         }
 
-        if (slot.DataContext is not null && FindDescendantByName(slot, "IconVisualHost") is UIElement host)
+        if (slot.DataContext is DockItemModel item && FindDescendantByName(slot, "IconVisualHost") is UIElement host)
         {
             var (scale, translate) = AttachMutableTransforms(host);
-            _animationController.RegisterSlot(slot.DataContext, slot, scale, translate);
+            _animationController.RegisterSlot(item, slot, scale, translate);
             _animationController.RefreshSlotCenters(DockContentPanel);
+
+            // Grow-in animation (0.6 -> 1.0, 200ms) for newly opened unpinned running apps
+            if (item.Kind == DockItemKind.RunningApp && GlassWindowHelper.AreAnimationsEnabled())
+            {
+                var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+                var dur = TimeSpan.FromMilliseconds(200);
+                scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.6, 1.0, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
+                scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.6, 1.0, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
+            }
+        }
+    }
+
+    private void OnDockItemUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: not null } slot)
+        {
+            _animationController.UnregisterSlot(slot.DataContext);
         }
     }
 
@@ -749,7 +743,7 @@ public partial class DockWindow : Window
             e.Handled = true;
             if (sender is FrameworkElement { DataContext: DockItemModel item } anchor)
             {
-                ActivateDockItem(anchor, item);
+                ActivateDockItem(anchor, item, forceNewInstance: (Keyboard.Modifiers & ModifierKeys.Control) != 0);
             }
         }
     }
@@ -766,347 +760,105 @@ public partial class DockWindow : Window
         }
     }
 
-    private static FrameworkElement? FindDescendantByName(DependencyObject parent, string name)
-    {
-        int count = VisualTreeHelper.GetChildrenCount(parent);
-        for (int i = 0; i < count; i++)
-        {
-            var child = VisualTreeHelper.GetChild(parent, i);
-            if (child is FrameworkElement fe && fe.Name == name) return fe;
-            var nested = FindDescendantByName(child, name);
-            if (nested is not null) return nested;
-        }
-        return null;
-    }
-
-    private void OnDockItemUnloaded(object sender, RoutedEventArgs e)
-    {
-        if (sender is FrameworkElement { DataContext: not null } slot)
-        {
-            _animationController.UnregisterSlot(slot.DataContext);
-        }
-    }
-
-    private void RegisterWidgets()
-    {
-        _widgetManager.Register(new WidgetDescriptor(
-            "clock",
-            "Clock & Calendar",
-            "Live time tile with an interactive month calendar popup.",
-            () => new ClockWidget(_config)));
-
-        _widgetManager.Register(new WidgetDescriptor(
-            "media",
-            "Spotify & Media",
-            "Now playing info, album art, equalizer, and media transport controls.",
-            () => new MediaWidget(_config)));
-
-        _widgetManager.Register(new WidgetDescriptor(
-            "quicksettings",
-            "Quick Settings",
-            "Volume, brightness (if supported), Wi-Fi, Bluetooth, and battery.",
-            () => new QuickSettingsWidget()));
-
-        _widgetManager.Register(new WidgetDescriptor(
-            "weather",
-            "Weather",
-            "Live temperature and 3-day forecast via Open-Meteo.",
-            () => new WeatherWidget(_config)));
-
-        _widgetManager.Register(new WidgetDescriptor(
-            "notes",
-            "Sticky Notes",
-            "Multi-note editor autosaved locally to JSON.",
-            () => new StickyNotesWidget()));
-
-        _widgetManager.Register(new WidgetDescriptor(
-            "clipboard",
-            "Clipboard History",
-            "Captures the last 15 copied text snippets with one-click copy back.",
-            () => new ClipboardWidget()));
-
-        _widgetManager.Register(new WidgetDescriptor(
-            "pomodoro",
-            "Pomodoro Timer",
-            "25/5 focus timer with dock progress ring and completion alert.",
-            () => new PomodoroWidget(_config)));
-
-        _widgetManager.Register(new WidgetDescriptor(
-            "sysmon",
-            "System Monitor",
-            "Live CPU, RAM, and network speed sparkline graphs.",
-            () => new SystemMonitorWidget()));
-    }
-
-    public void ToggleQuickLauncher()
-    {
-        if (_isClosing) return;
-        _quickLauncher ??= new QuickLauncherWindow(_config, _iconCacheService);
-        _quickLauncher.ToggleOpen();
-    }
-
-    public void SyncWidgetsFromConfig()
-    {
-        if (_isClosing) return;
-
-        CloseActiveWidgetPopup();
-        var active = _widgetManager.SyncEnabledWidgets(_config.EnabledWidgets);
-
-        WidgetSlots.Clear();
-        foreach (var slot in active)
-        {
-            WidgetSlots.Add(slot);
-        }
-    }
-
-    private void OnWidgetItemLoaded(object sender, RoutedEventArgs e)
-    {
-        if (sender is not FrameworkElement slot) return;
-
-        if (slot.ToolTip is ToolTip tip)
-        {
-            tip.CustomPopupPlacementCallback = CenterToolTipAboveIcon;
-        }
-
-        if (slot.DataContext is not null && FindDescendantViewbox(slot) is { } vb)
-        {
-            var (scale, translate) = AttachMutableTransforms(vb);
-            _animationController.RegisterSlot(slot.DataContext, slot, scale, translate);
-            _animationController.RefreshSlotCenters(DockContentPanel);
-        }
-    }
-
-    private static (ScaleTransform Scale, TranslateTransform Translate) AttachMutableTransforms(UIElement target)
-    {
-        var scale = new ScaleTransform(1.0, 1.0);
-        var translate = new TranslateTransform(0.0, 0.0);
-        var group = new TransformGroup();
-        group.Children.Add(scale);
-        group.Children.Add(translate);
-        target.RenderTransform = group;
-        return (scale, translate);
-    }
-
-    private void OnWidgetItemUnloaded(object sender, RoutedEventArgs e)
-    {
-        if (sender is FrameworkElement { DataContext: not null } slot)
-        {
-            _animationController.UnregisterSlot(slot.DataContext);
-        }
-    }
-
-    private void OnWidgetLeftClick(object sender, MouseButtonEventArgs e)
-    {
-        if (sender is not FrameworkElement anchor || anchor.DataContext is not DockWidgetSlot slot)
-        {
-            return;
-        }
-
-        e.Handled = true;
-        OpenWidgetSlotPopup(anchor, slot);
-    }
-
-    private void OpenWidgetSlotPopup(FrameworkElement anchor, DockWidgetSlot slot)
-    {
-        _animationController.TriggerBounce(slot);
-
-        // Toggle closed if clicking the already-open widget
-        if (_activeWidgetPopup is not null && _activeWidgetPopup.OwnerWidgetId == slot.Id)
-        {
-            CloseActiveWidgetPopup();
-            return;
-        }
-
-        CloseActiveWidgetPopup();
-
-        UIElement? content = slot.SafeCreatePopup();
-        if (content is null) return;
-
-        HasActiveWidgetPopup = true;
-        slot.SafeNotifyPopupOpened();
-
-        WidgetPopupWindow? popup = null;
-        EventHandler syncDecoration = (_, _) =>
-        {
-            if (popup is not null)
-            {
-                Dispatcher.BeginInvoke(() => popup.UpdateDecoration(slot.Widget.PopupTintBrush, slot.Widget.PopupBackdropImage));
-            }
-        };
-        slot.Widget.Updated += syncDecoration;
-
-        popup = new WidgetPopupWindow(
-            slot.Id,
-            slot.Title,
-            content,
-            () =>
-            {
-                slot.Widget.Updated -= syncDecoration;
-                slot.SafeNotifyPopupClosed();
-                if (ReferenceEquals(_activeWidgetPopup, null) || _activeWidgetPopup.OwnerWidgetId == slot.Id)
-                {
-                    _activeWidgetPopup = null;
-                    HasActiveWidgetPopup = false;
-                }
-            },
-            slot.Widget.PopupTintBrush,
-            slot.Widget.PopupBackdropImage);
-
-        _activeWidgetPopup = popup;
-        popup.ShowAnchoredTo(anchor, _config.Behavior.Position);
-    }
-
-    private void CloseActiveWidgetPopup()
-    {
-        if (_activeWidgetPopup is not null)
-        {
-            var popup = _activeWidgetPopup;
-            _activeWidgetPopup = null;
-            HasActiveWidgetPopup = false;
-            popup.SafeClose();
-        }
-    }
-
-    private static Viewbox? FindDescendantViewbox(DependencyObject parent)
-    {
-        int count = VisualTreeHelper.GetChildrenCount(parent);
-        for (int i = 0; i < count; i++)
-        {
-            var child = VisualTreeHelper.GetChild(parent, i);
-            if (child is Viewbox vb) return vb;
-            var nested = FindDescendantViewbox(child);
-            if (nested is not null) return nested;
-        }
-        return null;
-    }
-
-    private void OnDockPointerMove(object sender, MouseEventArgs e)
-    {
-        Point pos = e.GetPosition(DockContentPanel);
-        _animationController.UpdatePointer(pos.X, DockContentPanel);
-    }
-
-    private void OnDockPointerLeave(object sender, MouseEventArgs e)
-    {
-        _animationController.EndPointerHover();
-    }
-
     private void OnDockItemMouseDown(object sender, MouseButtonEventArgs e)
     {
-        if (sender is FrameworkElement { DataContext: DockItemModel item } && item.IsPinned)
+        // Middle-click opens a new instance
+        if (e.ChangedButton == MouseButton.Middle && sender is FrameworkElement { DataContext: DockItemModel item } anchor)
         {
-            _dragStartPoint = e.GetPosition(this);
-            _dragCandidate = item;
-            _dragInProgress = false;
-        }
-    }
-
-    private async void OnDockItemMouseMove(object sender, MouseEventArgs e)
-    {
-        if (_dragCandidate is null || _dragInProgress || e.LeftButton != MouseButtonState.Pressed)
-        {
-            return;
-        }
-
-        Point current = e.GetPosition(this);
-        if (Math.Abs(current.X - _dragStartPoint.X) < SystemParameters.MinimumHorizontalDragDistance * 1.5
-            && Math.Abs(current.Y - _dragStartPoint.Y) < SystemParameters.MinimumVerticalDragDistance * 1.5)
-        {
-            return;
-        }
-
-        _dragInProgress = true;
-        var draggedItem = _dragCandidate;
-        _dragCandidate = null;
-
-        try
-        {
-            var data = new DataObject(InternalDragFormat, draggedItem);
-            var effect = DragDrop.DoDragDrop((DependencyObject)sender, data, DragDropEffects.Move);
-
-            // Drag out of dock to remove (macOS-style)
-            if (effect == DragDropEffects.None && draggedItem.IsPinned)
-            {
-                Point releasePt = Mouse.GetPosition(DockPillBorder);
-                bool outsideHoriz = releasePt.X < -48 || releasePt.X > DockPillBorder.ActualWidth + 48;
-                bool outsideVert = releasePt.Y < -52 || releasePt.Y > DockPillBorder.ActualHeight + 48;
-
-                if (outsideHoriz || outsideVert)
-                {
-                    await UnpinItemAsync(draggedItem);
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            Logger.Error("Error during dock drag operation.", ex);
-        }
-        finally
-        {
-            _dragInProgress = false;
-            _animationController.EndPointerHover();
+            e.Handled = true;
+            ActivateDockItem(anchor, item, forceNewInstance: true);
         }
     }
 
     private void OnDockItemLeftClick(object sender, MouseButtonEventArgs e)
     {
-        _dragCandidate = null;
-        if (_dragInProgress) return;
-
         if (sender is FrameworkElement { DataContext: DockItemModel item } anchor)
         {
-            ActivateDockItem(anchor, item);
+            bool forceNew = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+            ActivateDockItem(anchor, item, forceNew);
         }
     }
 
-    private void ActivateDockItem(FrameworkElement anchor, DockItemModel item)
+    private void ActivateDockItem(FrameworkElement anchor, DockItemModel item, bool forceNewInstance)
     {
         if (item.Kind == DockItemKind.SystemStack)
         {
             _animationController.TriggerBounce(item);
-
             if (item.Id == "system-downloads")
             {
                 OpenDownloadsStack(anchor, item.TargetPath);
                 return;
             }
-
             RunningAppsService.LaunchItem(item);
             return;
         }
 
-        bool launched = _runningAppsService.HandleDockItemClick(item);
+        if (item.IsTargetMissing)
+        {
+            OpenSettingsWindow(item.Id);
+            return;
+        }
+
+        // Multiple windows grouped into one icon -> open a compact glass window picker on normal click
+        if (!forceNewInstance && !item.OpenNewInstance && item.IsRunning && item.Windows.Count > 1)
+        {
+            OpenWindowPickerPopup(anchor, item);
+            return;
+        }
+
+        bool launched = _runningAppsService.HandleDockItemClick(item, forceNewInstance);
         if (launched)
         {
             _animationController.TriggerBounce(item);
         }
     }
 
-    private void OpenDownloadsStack(FrameworkElement anchor, string downloadsPath)
+    private void OpenWindowPickerPopup(FrameworkElement anchor, DockItemModel item)
     {
-        if (_activeWidgetPopup is not null && _activeWidgetPopup.OwnerWidgetId == "stack-downloads")
+        string popupKey = $"winpicker-{item.Id}";
+        if (_activeWidgetPopup is not null && _activeWidgetPopup.OwnerWidgetId == popupKey)
         {
             CloseActiveWidgetPopup();
             return;
         }
 
         CloseActiveWidgetPopup();
-
         HasActiveWidgetPopup = true;
-        WidgetPopupWindow? popupRef = null;
-        var view = DownloadsStackPopup.CreateView(downloadsPath, _iconCacheService, () => popupRef?.SafeClose());
 
-        popupRef = new WidgetPopupWindow("stack-downloads", "Downloads", view, () =>
+        var list = new StackPanel { Width = 280 };
+        foreach (var win in item.Windows)
         {
-            if (ReferenceEquals(_activeWidgetPopup, null) || _activeWidgetPopup.OwnerWidgetId == "stack-downloads")
+            var capturedHwnd = win.Handle;
+            var label = new TextBlock
+            {
+                Text = win.Title,
+                FontSize = 13,
+                FontWeight = win.IsFocused ? FontWeights.SemiBold : FontWeights.Normal,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            label.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+
+            var btn = new Button { Content = label };
+            btn.SetResourceReference(FrameworkElement.StyleProperty, "GlassListRowButtonStyle");
+            btn.Click += (_, _) =>
+            {
+                RunningAppsService.FocusWindow(capturedHwnd);
+                CloseActiveWidgetPopup();
+            };
+            list.Children.Add(btn);
+        }
+
+        var popup = new WidgetPopupWindow(popupKey, $"{item.Name} ({item.Windows.Count})", list, () =>
+        {
+            if (ReferenceEquals(_activeWidgetPopup, null) || _activeWidgetPopup.OwnerWidgetId == popupKey)
             {
                 _activeWidgetPopup = null;
                 HasActiveWidgetPopup = false;
             }
         });
 
-        _activeWidgetPopup = popupRef;
-        popupRef.ShowAnchoredTo(anchor, _config.Behavior.Position);
+        _activeWidgetPopup = popup;
+        popup.ShowAnchoredTo(anchor, _config.Behavior.Position);
     }
 
     private void OnDockItemRightClick(object sender, MouseButtonEventArgs e)
@@ -1130,8 +882,7 @@ public partial class DockWindow : Window
                 {
                     try
                     {
-                        var hwnd = new WindowInteropHelper(this).Handle;
-                        NativeMethods.SHEmptyRecycleBin(hwnd, null, 0);
+                        NativeMethods.SHEmptyRecycleBin(new WindowInteropHelper(this).Handle, null, 0);
                     }
                     catch (Exception ex)
                     {
@@ -1158,11 +909,7 @@ public partial class DockWindow : Window
 
     private ContextMenu BuildItemContextMenu(DockItemModel item)
     {
-        var menu = new ContextMenu
-        {
-            Style = (Style)Application.Current.Resources["GlassContextMenuStyle"]
-        };
-
+        var menu = new ContextMenu { Style = (Style)Application.Current.Resources["GlassContextMenuStyle"] };
         var itemStyle = (Style)Application.Current.Resources["GlassMenuItemStyle"];
 
         var openNew = new MenuItem { Header = "Open New Window", Style = itemStyle };
@@ -1173,30 +920,12 @@ public partial class DockWindow : Window
         };
         menu.Items.Add(openNew);
 
-        var pinToggle = new MenuItem
+        if (item.IsPinned)
         {
-            Header = item.IsPinned ? "Unpin from Dock" : "Pin to Dock",
-            Style = itemStyle
-        };
-        pinToggle.Click += async (_, _) =>
-        {
-            try
-            {
-                if (item.IsPinned)
-                {
-                    await UnpinItemAsync(item);
-                }
-                else
-                {
-                    await PinRunningItemAsync(item);
-                }
-            }
-            catch (Exception ex)
-            {
-                Logger.Error("Failed to toggle pin state.", ex);
-            }
-        };
-        menu.Items.Add(pinToggle);
+            var editInSettings = new MenuItem { Header = "Edit in Settings", Style = itemStyle };
+            editInSettings.Click += (_, _) => OpenSettingsWindow(item.Id);
+            menu.Items.Add(editInSettings);
+        }
 
         if (item.IsRunning)
         {
@@ -1212,147 +941,162 @@ public partial class DockWindow : Window
         return menu;
     }
 
-    private void OnDockItemDragOver(object sender, DragEventArgs e)
+    private void RegisterWidgets()
     {
-        if (e.Data.GetDataPresent(InternalDragFormat))
+        _widgetManager.Register(new WidgetDescriptor("clock", "Clock & Calendar", "Live time tile with an interactive month calendar popup.", () => new ClockWidget(_config)));
+        _widgetManager.Register(new WidgetDescriptor("media", "Spotify & Media", "Now playing info, album art, equalizer, and media transport controls.", () => new MediaWidget(_config)));
+        _widgetManager.Register(new WidgetDescriptor("quicksettings", "Quick Settings", "Volume, brightness (if supported), Wi-Fi, Bluetooth, and battery.", () => new QuickSettingsWidget()));
+        _widgetManager.Register(new WidgetDescriptor("weather", "Weather", "Live temperature and 3-day forecast via Open-Meteo.", () => new WeatherWidget(_config)));
+        _widgetManager.Register(new WidgetDescriptor("notes", "Sticky Notes", "Pastel-tinted multi-note editor autosaved locally to JSON.", () => new StickyNotesWidget()));
+        _widgetManager.Register(new WidgetDescriptor("clipboard", "Clipboard History", "Captures the last 15 copied text snippets with one-click copy back.", () => new ClipboardWidget()));
+        _widgetManager.Register(new WidgetDescriptor("pomodoro", "Pomodoro Timer", "25/5 focus timer with dock progress ring and completion alert.", () => new PomodoroWidget(_config)));
+        _widgetManager.Register(new WidgetDescriptor("sysmon", "System Monitor", "Live CPU, RAM, and network speed sparkline graphs.", () => new SystemMonitorWidget()));
+    }
+
+    public void SyncWidgetsFromConfig()
+    {
+        if (_isClosing) return;
+        CloseActiveWidgetPopup();
+        var active = _widgetManager.SyncEnabledWidgets(_config.EnabledWidgets);
+        WidgetSlots.Clear();
+        foreach (var slot in active) WidgetSlots.Add(slot);
+    }
+
+    public void ToggleQuickLauncher()
+    {
+        if (_isClosing) return;
+        _quickLauncher ??= new QuickLauncherWindow(_config, _iconCacheService);
+        _quickLauncher.ToggleOpen();
+    }
+
+    private void OnWidgetItemLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement slot) return;
+        if (slot.ToolTip is ToolTip tip) tip.CustomPopupPlacementCallback = CenterToolTipAboveIcon;
+        if (slot.DataContext is not null && FindDescendantViewbox(slot) is { } vb)
         {
-            e.Effects = DragDropEffects.Move;
-            e.Handled = true;
-        }
-        else if (e.Data.GetDataPresent(DataFormats.FileDrop))
-        {
-            e.Effects = DragDropEffects.Copy;
-            e.Handled = true;
+            var (scale, translate) = AttachMutableTransforms(vb);
+            _animationController.RegisterSlot(slot.DataContext, slot, scale, translate);
+            _animationController.RefreshSlotCenters(DockContentPanel);
         }
     }
 
-    private async void OnDockItemDrop(object sender, DragEventArgs e)
+    private void OnWidgetItemUnloaded(object sender, RoutedEventArgs e)
     {
-        try
+        if (sender is FrameworkElement { DataContext: not null } slot)
         {
-            if (e.Data.GetDataPresent(InternalDragFormat)
-                && e.Data.GetData(InternalDragFormat) is DockItemModel source
-                && sender is FrameworkElement { DataContext: DockItemModel target }
-                && source.IsPinned && target.IsPinned && !ReferenceEquals(source, target))
-            {
-                int oldIdx = PinnedItems.IndexOf(source);
-                int newIdx = PinnedItems.IndexOf(target);
-                if (oldIdx >= 0 && newIdx >= 0)
-                {
-                    PinnedItems.Move(oldIdx, newIdx);
-                    SyncPinnedConfigOrder();
-                    await _configService.SaveAsync(_config);
-                    _animationController.RefreshSlotCenters(DockContentPanel);
-                }
-                e.Effects = DragDropEffects.Move;
-                e.Handled = true;
-            }
-            else if (e.Data.GetDataPresent(DataFormats.FileDrop))
-            {
-                await HandleExternalFileDropAsync(e);
-            }
-        }
-        catch (Exception ex)
-        {
-            Logger.Error("Failed handling dock item drop.", ex);
+            _animationController.UnregisterSlot(slot.DataContext);
         }
     }
 
-    private void OnDockPillDragOver(object sender, DragEventArgs e)
+    private void OnWidgetLeftClick(object sender, MouseButtonEventArgs e)
     {
-        if (e.Data.GetDataPresent(DataFormats.FileDrop))
-        {
-            e.Effects = DragDropEffects.Copy;
-            e.Handled = true;
-        }
-        else if (e.Data.GetDataPresent(InternalDragFormat))
-        {
-            e.Effects = DragDropEffects.Move;
-            e.Handled = true;
-        }
-    }
-
-    private async void OnDockPillDrop(object sender, DragEventArgs e)
-    {
-        try
-        {
-            if (e.Data.GetDataPresent(DataFormats.FileDrop))
-            {
-                await HandleExternalFileDropAsync(e);
-            }
-        }
-        catch (Exception ex)
-        {
-            Logger.Error("Failed handling external drop onto dock.", ex);
-        }
-    }
-
-    private async Task HandleExternalFileDropAsync(DragEventArgs e)
-    {
-        if (e.Data.GetData(DataFormats.FileDrop) is not string[] files || files.Length == 0) return;
-
-        bool changed = false;
-        foreach (string rawPath in files)
-        {
-            string ext = Path.GetExtension(rawPath);
-            if (!ext.Equals(".exe", StringComparison.OrdinalIgnoreCase)
-                && !ext.Equals(".lnk", StringComparison.OrdinalIgnoreCase)
-                && !Directory.Exists(rawPath))
-            {
-                continue;
-            }
-
-            if (PinnedItems.Any(p => p.TargetPath.Equals(rawPath, StringComparison.OrdinalIgnoreCase)))
-            {
-                continue;
-            }
-
-            string name = Path.GetFileNameWithoutExtension(rawPath);
-            if (string.IsNullOrWhiteSpace(name)) name = rawPath;
-
-            var pinnedCfg = new PinnedAppConfig
-            {
-                Id = Guid.NewGuid().ToString("N"),
-                Name = name,
-                TargetPath = rawPath
-            };
-
-            var model = new DockItemModel
-            {
-                Id = pinnedCfg.Id,
-                Kind = DockItemKind.PinnedApp,
-                IsPinned = true,
-                Name = name,
-                TargetPath = rawPath
-            };
-
-            _config.PinnedApps.Add(pinnedCfg);
-            PinnedItems.Add(model);
-            changed = true;
-
-            _ = LoadSingleItemIconAsync(model);
-        }
-
-        if (changed)
-        {
-            await _configService.SaveAsync(_config);
-            _runningAppsService.RefreshNow();
-        }
-
-        e.Effects = DragDropEffects.Copy;
+        if (sender is not FrameworkElement anchor || anchor.DataContext is not DockWidgetSlot slot) return;
         e.Handled = true;
+        OpenWidgetSlotPopup(anchor, slot);
     }
+
+    private void OpenWidgetSlotPopup(FrameworkElement anchor, DockWidgetSlot slot)
+    {
+        _animationController.TriggerBounce(slot);
+
+        if (_activeWidgetPopup is not null && _activeWidgetPopup.OwnerWidgetId == slot.Id)
+        {
+            CloseActiveWidgetPopup();
+            return;
+        }
+
+        CloseActiveWidgetPopup();
+
+        UIElement? content = slot.SafeCreatePopup();
+        if (content is null) return;
+
+        HasActiveWidgetPopup = true;
+        slot.SafeNotifyPopupOpened();
+
+        WidgetPopupWindow? popup = null;
+        EventHandler syncDecoration = (_, _) =>
+        {
+            if (popup is not null)
+                Dispatcher.BeginInvoke(() => popup.UpdateDecoration(slot.Widget.PopupTintBrush, slot.Widget.PopupBackdropImage));
+        };
+        slot.Widget.Updated += syncDecoration;
+
+        popup = new WidgetPopupWindow(
+            slot.Id,
+            slot.Title,
+            content,
+            () =>
+            {
+                slot.Widget.Updated -= syncDecoration;
+                slot.SafeNotifyPopupClosed();
+                if (ReferenceEquals(_activeWidgetPopup, null) || _activeWidgetPopup.OwnerWidgetId == slot.Id)
+                {
+                    _activeWidgetPopup = null;
+                    HasActiveWidgetPopup = false;
+                }
+            },
+            slot.Widget.PopupTintBrush,
+            slot.Widget.PopupBackdropImage);
+
+        _activeWidgetPopup = popup;
+        popup.ShowAnchoredTo(anchor, _config.Behavior.Position);
+    }
+
+    private void OpenDownloadsStack(FrameworkElement anchor, string downloadsPath)
+    {
+        if (_activeWidgetPopup is not null && _activeWidgetPopup.OwnerWidgetId == "stack-downloads")
+        {
+            CloseActiveWidgetPopup();
+            return;
+        }
+
+        CloseActiveWidgetPopup();
+        HasActiveWidgetPopup = true;
+        WidgetPopupWindow? popupRef = null;
+        var view = DownloadsStackPopup.CreateView(downloadsPath, _iconCacheService, () => popupRef?.SafeClose());
+
+        popupRef = new WidgetPopupWindow("stack-downloads", "Downloads", view, () =>
+        {
+            if (ReferenceEquals(_activeWidgetPopup, null) || _activeWidgetPopup.OwnerWidgetId == "stack-downloads")
+            {
+                _activeWidgetPopup = null;
+                HasActiveWidgetPopup = false;
+            }
+        });
+
+        _activeWidgetPopup = popupRef;
+        popupRef.ShowAnchoredTo(anchor, _config.Behavior.Position);
+    }
+
+    private void CloseActiveWidgetPopup()
+    {
+        if (_activeWidgetPopup is not null)
+        {
+            var popup = _activeWidgetPopup;
+            _activeWidgetPopup = null;
+            HasActiveWidgetPopup = false;
+            popup.SafeClose();
+        }
+    }
+
+    private void OnDockPointerMove(object sender, MouseEventArgs e)
+    {
+        Point pos = e.GetPosition(DockContentPanel);
+        _animationController.UpdatePointer(pos.X, DockContentPanel);
+    }
+
+    private void OnDockPointerLeave(object sender, MouseEventArgs e) =>
+        _animationController.EndPointerHover();
 
     private void OnRunningAppsChanged(object? sender, IReadOnlyList<RunningAppGroup> runningGroups)
     {
         if (_isClosing) return;
-
         if (!Dispatcher.CheckAccess())
         {
             Dispatcher.BeginInvoke(() => ReconcileRunningApps(runningGroups));
             return;
         }
-
         ReconcileRunningApps(runningGroups);
     }
 
@@ -1362,10 +1106,10 @@ public partial class DockWindow : Window
 
         var matchedGroupKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        // 1. Update running state & window handles for pinned apps
+        // 1. Match running apps to visible pinned items (one icon, never duplicated)
         foreach (var pinned in PinnedItems)
         {
-            var match = runningGroups.FirstOrDefault(g => MatchesPinnedApp(pinned, g));
+            var match = runningGroups.FirstOrDefault(g => MatchesPinnedConfig(pinned.TargetPath, pinned.IsUwp, g));
             if (match is not null)
             {
                 matchedGroupKeys.Add(match.GroupKey);
@@ -1373,19 +1117,37 @@ public partial class DockWindow : Window
                 pinned.ProcessId = match.PrimaryProcessId;
                 pinned.ProcessName = match.ProcessName;
                 pinned.ActiveWindowHandle = match.ActiveWindowHandle;
+                pinned.WindowCount = match.WindowHandles.Count;
                 pinned.WindowHandles.Clear();
                 pinned.WindowHandles.AddRange(match.WindowHandles);
+                pinned.Windows.Clear();
+                pinned.Windows.AddRange(match.Windows);
             }
             else
             {
                 pinned.IsRunning = false;
                 pinned.ProcessId = 0;
                 pinned.ActiveWindowHandle = IntPtr.Zero;
+                pinned.WindowCount = 0;
                 pinned.WindowHandles.Clear();
+                pinned.Windows.Clear();
             }
         }
 
-        // 2. Sync unpinned running apps into RunningItems (preserving order & cached icons)
+        // 2. Hidden pinned items stay hidden even while running UNLESS ShowAllRunningApps is enabled
+        if (!_config.Behavior.ShowAllRunningApps)
+        {
+            foreach (var hiddenCfg in _config.PinnedApps.Where(c => !c.Visible))
+            {
+                var hiddenMatch = runningGroups.FirstOrDefault(g => MatchesPinnedConfig(hiddenCfg.TargetPath, hiddenCfg.IsUwp || hiddenCfg.Type == DockItemType.StoreApp, g));
+                if (hiddenMatch is not null)
+                {
+                    matchedGroupKeys.Add(hiddenMatch.GroupKey);
+                }
+            }
+        }
+
+        // 3. Reconcile unpinned running apps in their own section (in open order)
         var unpinnedGroups = runningGroups.Where(g => !matchedGroupKeys.Contains(g.GroupKey)).ToList();
         var activeKeys = new HashSet<string>(unpinnedGroups.Select(g => g.GroupKey), StringComparer.OrdinalIgnoreCase);
 
@@ -1406,8 +1168,11 @@ public partial class DockWindow : Window
                 existing.ProcessId = group.PrimaryProcessId;
                 existing.ProcessName = group.ProcessName;
                 existing.ActiveWindowHandle = group.ActiveWindowHandle;
+                existing.WindowCount = group.WindowHandles.Count;
                 existing.WindowHandles.Clear();
                 existing.WindowHandles.AddRange(group.WindowHandles);
+                existing.Windows.Clear();
+                existing.Windows.AddRange(group.Windows);
             }
             else
             {
@@ -1415,25 +1180,32 @@ public partial class DockWindow : Window
                 {
                     Id = group.GroupKey,
                     Kind = DockItemKind.RunningApp,
+                    ItemType = DockItemType.ClassicApp,
                     IsPinned = false,
                     IsRunning = true,
                     Name = group.DisplayName,
                     TargetPath = group.ExecutablePath,
                     ProcessId = group.PrimaryProcessId,
                     ProcessName = group.ProcessName,
-                    ActiveWindowHandle = group.ActiveWindowHandle
+                    ActiveWindowHandle = group.ActiveWindowHandle,
+                    WindowCount = group.WindowHandles.Count
                 };
                 model.WindowHandles.AddRange(group.WindowHandles);
+                model.Windows.AddRange(group.Windows);
 
                 RunningItems.Add(model);
                 _ = LoadSingleItemIconAsync(model);
             }
         }
+
+        RunningAppsSeparator.Visibility = (PinnedItems.Count > 0 && RunningItems.Count > 0)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
-    private static bool MatchesPinnedApp(DockItemModel pinned, RunningAppGroup running)
+    private static bool MatchesPinnedConfig(string? rawTargetPath, bool isUwp, RunningAppGroup running)
     {
-        string pinnedPath = Environment.ExpandEnvironmentVariables(pinned.TargetPath ?? string.Empty);
+        string pinnedPath = Environment.ExpandEnvironmentVariables(rawTargetPath ?? string.Empty);
 
         if (!string.IsNullOrWhiteSpace(running.ExecutablePath)
             && !string.IsNullOrWhiteSpace(pinnedPath)
@@ -1449,82 +1221,20 @@ public partial class DockWindow : Window
             return true;
         }
 
-        // Common Windows alias mappings (wt -> WindowsTerminal, calc -> CalculatorApp, Settings UWP -> SystemSettings)
         if (pinnedExe.Equals("wt", StringComparison.OrdinalIgnoreCase)
             && running.ProcessName.Equals("WindowsTerminal", StringComparison.OrdinalIgnoreCase))
-        {
             return true;
-        }
 
         if (pinnedExe.Equals("calc", StringComparison.OrdinalIgnoreCase)
             && running.ProcessName.Equals("CalculatorApp", StringComparison.OrdinalIgnoreCase))
-        {
             return true;
-        }
 
-        if (pinned.IsUwp
+        if (isUwp
             && pinnedPath.Contains("immersivecontrolpanel", StringComparison.OrdinalIgnoreCase)
             && running.ProcessName.Equals("SystemSettings", StringComparison.OrdinalIgnoreCase))
-        {
             return true;
-        }
 
         return false;
-    }
-
-    private async Task PinRunningItemAsync(DockItemModel runningItem)
-    {
-        if (string.IsNullOrWhiteSpace(runningItem.TargetPath)) return;
-
-        var cfg = new PinnedAppConfig
-        {
-            Id = Guid.NewGuid().ToString("N"),
-            Name = runningItem.Name,
-            TargetPath = runningItem.TargetPath
-        };
-        _config.PinnedApps.Add(cfg);
-
-        RunningItems.Remove(runningItem);
-
-        var pinnedModel = new DockItemModel
-        {
-            Id = cfg.Id,
-            Kind = DockItemKind.PinnedApp,
-            IsPinned = true,
-            IsRunning = runningItem.IsRunning,
-            Name = runningItem.Name,
-            TargetPath = runningItem.TargetPath,
-            Icon = runningItem.Icon,
-            ProcessId = runningItem.ProcessId,
-            ProcessName = runningItem.ProcessName,
-            ActiveWindowHandle = runningItem.ActiveWindowHandle
-        };
-        pinnedModel.WindowHandles.AddRange(runningItem.WindowHandles);
-
-        PinnedItems.Add(pinnedModel);
-        await _configService.SaveAsync(_config);
-    }
-
-    private async Task UnpinItemAsync(DockItemModel pinnedItem)
-    {
-        PinnedItems.Remove(pinnedItem);
-        _config.PinnedApps.RemoveAll(c => c.Id == pinnedItem.Id);
-        await _configService.SaveAsync(_config);
-        _runningAppsService.RefreshNow();
-    }
-
-    private void SyncPinnedConfigOrder()
-    {
-        var byId = _config.PinnedApps.ToDictionary(c => c.Id, StringComparer.OrdinalIgnoreCase);
-        var reordered = new List<PinnedAppConfig>(PinnedItems.Count);
-        foreach (var item in PinnedItems)
-        {
-            if (byId.TryGetValue(item.Id, out var cfg))
-            {
-                reordered.Add(cfg);
-            }
-        }
-        _config.PinnedApps = reordered;
     }
 
     private async Task LoadSingleItemIconAsync(DockItemModel item)
@@ -1533,8 +1243,14 @@ public partial class DockWindow : Window
         {
             var dpi = VisualTreeHelper.GetDpi(this);
             int extractPx = Math.Max(96, (int)Math.Ceiling(IconSize * 1.6 * Math.Max(dpi.DpiScaleX, dpi.DpiScaleY)));
-            string src = !string.IsNullOrWhiteSpace(item.IconPath) ? item.IconPath : item.TargetPath;
-            var icon = await _iconCacheService.GetIconAsync(src, item.Name, extractPx);
+            var icon = await _iconCacheService.GetItemIconAsync(
+                item.ItemType,
+                item.TargetPath,
+                item.IconPath,
+                item.CustomIcon,
+                item.Name,
+                extractPx);
+
             if (!_isClosing)
             {
                 await Dispatcher.InvokeAsync(() => item.Icon = icon);
@@ -1546,23 +1262,7 @@ public partial class DockWindow : Window
         }
     }
 
-    private static Image? FindDescendantImage(DependencyObject parent)
-    {
-        int count = VisualTreeHelper.GetChildrenCount(parent);
-        for (int i = 0; i < count; i++)
-        {
-            var child = VisualTreeHelper.GetChild(parent, i);
-            if (child is Image img) return img;
-            var nested = FindDescendantImage(child);
-            if (nested is not null) return nested;
-        }
-        return null;
-    }
-
-    private CustomPopupPlacement[] CenterToolTipAboveIcon(
-        Size popupSize,
-        Size targetSize,
-        Point offset)
+    private CustomPopupPlacement[] CenterToolTipAboveIcon(Size popupSize, Size targetSize, Point offset)
     {
         double extraLift = Math.Max(0.0, (_config.Appearance.MagnificationScale - 1.0) * IconSize) + 8.0;
         double x = (targetSize.Width - popupSize.Width) / 2.0;
@@ -1570,40 +1270,55 @@ public partial class DockWindow : Window
         return [new CustomPopupPlacement(new Point(x, y), PopupPrimaryAxis.Horizontal)];
     }
 
-    private async void OnToggleReducedTransparencyClick(object sender, RoutedEventArgs e)
+    private static (ScaleTransform Scale, TranslateTransform Translate) AttachMutableTransforms(UIElement target)
+    {
+        var scale = new ScaleTransform(1.0, 1.0);
+        var translate = new TranslateTransform(0.0, 0.0);
+        var group = new TransformGroup();
+        group.Children.Add(scale);
+        group.Children.Add(translate);
+        target.RenderTransform = group;
+        return (scale, translate);
+    }
+
+    private static FrameworkElement? FindDescendantByName(DependencyObject parent, string name)
+    {
+        int count = VisualTreeHelper.GetChildrenCount(parent);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is FrameworkElement fe && fe.Name == name) return fe;
+            var nested = FindDescendantByName(child, name);
+            if (nested is not null) return nested;
+        }
+        return null;
+    }
+
+    private static Viewbox? FindDescendantViewbox(DependencyObject parent)
+    {
+        int count = VisualTreeHelper.GetChildrenCount(parent);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is Viewbox vb) return vb;
+            var nested = FindDescendantViewbox(child);
+            if (nested is not null) return nested;
+        }
+        return null;
+    }
+
+    private static void TrimWorkingSetOnce()
     {
         try
         {
-            _config.Appearance.ReducedTransparency = !_config.Appearance.ReducedTransparency;
-            _themeService.UpdateFromConfig(_config.Appearance);
-            await _configService.SaveAsync(_config);
+            GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
+            using var proc = Process.GetCurrentProcess();
+            NativeMethods.SetProcessWorkingSetSize(proc.Handle, new IntPtr(-1), new IntPtr(-1));
         }
-        catch (Exception ex)
+        catch
         {
-            Logger.Error("Failed to toggle Reduced Transparency setting.", ex);
+            // Ignore.
         }
-    }
-
-    private void OnOpenConfigFolderClick(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            Directory.CreateDirectory(Logger.AppDataDirectory);
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = Logger.AppDataDirectory,
-                UseShellExecute = true
-            });
-        }
-        catch (Exception ex)
-        {
-            Logger.Error("Failed to open config folder.", ex);
-        }
-    }
-
-    private void OnExitClick(object sender, RoutedEventArgs e)
-    {
-        Close();
     }
 
     private void OnDockClosed(object? sender, EventArgs e)
@@ -1616,7 +1331,7 @@ public partial class DockWindow : Window
         _autoHideController.HiddenStateChanged -= OnAutoHideStateChanged;
         _autoHideController.Dispose();
         _appBarHelper.Dispose();
-        TaskbarHelper.RestoreAllTaskbars();
+        if (_isPrimaryInstance) TaskbarHelper.RestoreAllTaskbars();
 
         _runningAppsService.RunningAppsChanged -= OnRunningAppsChanged;
         _runningAppsService.Dispose();
@@ -1626,28 +1341,22 @@ public partial class DockWindow : Window
 
         if (_hwndSource is not null)
         {
-            if (_hotkeyRegistered)
+            if (_launcherHotkeyRegistered)
             {
                 NativeMethods.UnregisterHotKey(_hwndSource.Handle, QuickLauncherHotkeyId);
-                _hotkeyRegistered = false;
+                _launcherHotkeyRegistered = false;
+            }
+            if (_settingsHotkeyRegistered)
+            {
+                NativeMethods.UnregisterHotKey(_hwndSource.Handle, SettingsHotkeyId);
+                _settingsHotkeyRegistered = false;
             }
             _hwndSource.RemoveHook(WndProc);
             _hwndSource = null;
         }
 
-        if (_quickLauncher is not null && _quickLauncher.IsLoaded)
-        {
-            _quickLauncher.Close();
-        }
-
-        if (_settingsWindow is not null && _settingsWindow.IsLoaded)
-        {
-            _settingsWindow.Close();
-        }
-
-        if (_backdropWindow.IsLoaded)
-        {
-            _backdropWindow.Close();
-        }
+        if (_quickLauncher is not null && _quickLauncher.IsLoaded) _quickLauncher.Close();
+        if (_settingsWindow is not null && _settingsWindow.IsLoaded) _settingsWindow.Close();
+        if (_backdropWindow.IsLoaded) _backdropWindow.Close();
     }
 }

@@ -8,15 +8,20 @@
         Background="Transparent"
         ResizeMode="NoResize"
         WindowStartupLocation="CenterScreen"
-        Width="816"
-        Height="648"
+        Width="832"
+        Height="586"
+        AllowDrop="True"
+        DragEnter="OnWindowDragEnter"
+        DragOver="OnWindowDragOver"
+        DragLeave="OnWindowDragLeave"
+        Drop="OnWindowDrop"
         SnapsToDevicePixels="True"
         UseLayoutRounding="True"
         FontFamily="{StaticResource GlassFontFamily}">
 
     <Window.Resources>
-        <Style x:Key="NavTabButtonStyle" TargetType="{x:Type RadioButton}">
-            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+        <Style x:Key="SidebarTabStyle" TargetType="{x:Type RadioButton}">
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
             <Setter Property="FontSize" Value="13" />
             <Setter Property="FontWeight" Value="Medium" />
             <Setter Property="Cursor" Value="Hand" />
@@ -26,285 +31,190 @@
                     <ControlTemplate TargetType="{x:Type RadioButton}">
                         <Border x:Name="TabBg"
                                 Background="Transparent"
-                                CornerRadius="11"
-                                Padding="12,10">
+                                CornerRadius="10"
+                                Padding="12,9">
                             <ContentPresenter VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="TabBg" Property="Background" Value="{DynamicResource AccentSubtleBrush}" />
+                                <Setter TargetName="TabBg" Property="Background" Value="{DynamicResource GlassHoverFillBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="TabBg" Property="Background" Value="{DynamicResource GlassHoverFillBrush}" />
+                                <Setter TargetName="TabBg" Property="Background" Value="{DynamicResource GlassSubtleFillBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
         </Style>
-
-        <Style x:Key="GlassInputBoxStyle" TargetType="{x:Type TextBox}">
-            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
-            <Setter Property="CaretBrush" Value="{DynamicResource AccentBrush}" />
-            <Setter Property="Background" Value="{DynamicResource GlassSubtleFillBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource IconPlateBorderBrush}" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="Padding" Value="10,7" />
-            <Setter Property="FontSize" Value="13" />
-        </Style>
     </Window.Resources>
 
-    <!-- Transparent outer margin for unclipped 32px ambient drop shadow -->
+    <!-- 36px left/right + 24px top + 42px bottom shadow padding around the 760x520 Liquid Glass surface -->
     <Grid Margin="36,24,36,42" Background="Transparent">
-        <controls:GlassPanel CornerRadius="22" Padding="0">
+        <controls:GlassPanel x:Name="ShellGlassPanel"
+                             Width="760"
+                             Height="520"
+                             CornerRadius="{StaticResource RadiusPopup}"
+                             Padding="0">
             <Grid>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="196" />
-                    <ColumnDefinition Width="1" />
+                    <ColumnDefinition Width="176" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
 
-                <!-- Left Sidebar -->
-                <Grid Grid.Column="0" Margin="14,18,12,16">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
+                <!-- Left Sidebar (subtle fill, no heavy divider lines) -->
+                <Border Grid.Column="0"
+                        Background="{DynamicResource GlassSubtleFillBrush}"
+                        CornerRadius="20,0,0,20"
+                        Padding="12,18,12,14">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
 
-                    <StackPanel Grid.Row="0" Margin="10,2,0,20" MouseLeftButtonDown="OnTitleBarMouseDown">
-                        <TextBlock Text="GlassDock"
-                                   FontFamily="{StaticResource GlassDisplayFontFamily}"
-                                   FontSize="18"
-                                   FontWeight="SemiBold"
-                                   Foreground="{DynamicResource TextPrimaryBrush}" />
-                        <TextBlock Text="Liquid Glass Settings"
+                        <StackPanel Grid.Row="0" Margin="10,0,0,18" Background="Transparent" MouseLeftButtonDown="OnTitleBarMouseDown">
+                            <TextBlock Text="GlassDock"
+                                       FontFamily="{StaticResource GlassDisplayFontFamily}"
+                                       FontSize="17"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}" />
+                            <TextBlock Text="Settings"
+                                       Style="{StaticResource GlassCaptionTextStyle}"
+                                       Margin="0,1,0,0" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Row="1">
+                            <RadioButton x:Name="TabItems" IsChecked="True" Style="{StaticResource SidebarTabStyle}" AutomationProperties.Name="Items" Checked="OnTabChecked">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE71D;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="15" Margin="0,0,10,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="Items" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </RadioButton>
+                            <RadioButton x:Name="TabLook" Style="{StaticResource SidebarTabStyle}" AutomationProperties.Name="Look" Checked="OnTabChecked">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE790;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="15" Margin="0,0,10,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="Look" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </RadioButton>
+                            <RadioButton x:Name="TabDock" Style="{StaticResource SidebarTabStyle}" AutomationProperties.Name="Dock" Checked="OnTabChecked">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE7F4;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="15" Margin="0,0,10,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="Dock" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </RadioButton>
+                            <RadioButton x:Name="TabWidgets" Style="{StaticResource SidebarTabStyle}" AutomationProperties.Name="Widgets" Checked="OnTabChecked">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE74C;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="15" Margin="0,0,10,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="Widgets" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </RadioButton>
+                            <RadioButton x:Name="TabAbout" Style="{StaticResource SidebarTabStyle}" AutomationProperties.Name="About" Checked="OnTabChecked">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE946;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="15" Margin="0,0,10,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="About" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </RadioButton>
+                        </StackPanel>
+
+                        <TextBlock x:Name="HotkeyHintText"
+                                   Grid.Row="2"
+                                   Text="Ctrl+Alt+D"
                                    Style="{StaticResource GlassCaptionTextStyle}"
-                                   Margin="0,2,0,0" />
-                    </StackPanel>
+                                   Margin="10,0,0,0" />
+                    </Grid>
+                </Border>
 
-                    <StackPanel Grid.Row="1">
-                        <RadioButton x:Name="TabGeneral" IsChecked="True" Style="{StaticResource NavTabButtonStyle}" AutomationProperties.Name="General Settings" Checked="OnSectionChanged">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="&#xE713;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="15" Margin="0,0,10,0" VerticalAlignment="Center" />
-                                <TextBlock Text="General" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </RadioButton>
-                        <RadioButton x:Name="TabAppearance" Style="{StaticResource NavTabButtonStyle}" AutomationProperties.Name="Appearance Settings" Checked="OnSectionChanged">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="&#xE790;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="15" Margin="0,0,10,0" VerticalAlignment="Center" />
-                                <TextBlock Text="Appearance" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </RadioButton>
-                        <RadioButton x:Name="TabWidgets" Style="{StaticResource NavTabButtonStyle}" AutomationProperties.Name="Widgets Settings" Checked="OnSectionChanged">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="&#xE74C;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="15" Margin="0,0,10,0" VerticalAlignment="Center" />
-                                <TextBlock Text="Widgets" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </RadioButton>
-                        <RadioButton x:Name="TabApps" Style="{StaticResource NavTabButtonStyle}" AutomationProperties.Name="Pinned Apps Settings" Checked="OnSectionChanged">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="&#xE718;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="15" Margin="0,0,10,0" VerticalAlignment="Center" />
-                                <TextBlock Text="Apps" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </RadioButton>
-                    </StackPanel>
-
-                    <TextBlock Grid.Row="2"
-                               Text="Alt+Space · Quick Launcher"
-                               Style="{StaticResource GlassCaptionTextStyle}"
-                               Margin="10,0,0,0" />
-                </Grid>
-
-                <!-- Vertical Divider -->
-                <Border Grid.Column="1" Background="{DynamicResource SeparatorBrush}" Margin="0,16" />
-
-                <!-- Right Content Pane -->
-                <Grid Grid.Column="2" Margin="22,16,22,18">
+                <!-- Right Content Area + Overlays (Add Sheet, Edit Popup, Undo Toast, Drop Overlay) -->
+                <Grid Grid.Column="1" ClipToBounds="True">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="36" />
+                        <RowDefinition Height="44" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
-                    <!-- Draggable header + Circular Close Button -->
-                    <Grid Grid.Row="0" Background="Transparent" MouseLeftButtonDown="OnTitleBarMouseDown">
-                        <TextBlock x:Name="SectionTitleText"
-                                   Text="General"
-                                   Style="{StaticResource GlassTitleTextStyle}"
-                                   VerticalAlignment="Center" />
-
-                        <Button Width="30"
-                                Height="30"
+                    <!-- Draggable Top Bar + Minimal Close Button -->
+                    <Grid Grid.Row="0" Background="Transparent" MouseLeftButtonDown="OnTitleBarMouseDown" Margin="20,10,16,0">
+                        <Button Width="28"
+                                Height="28"
                                 HorizontalAlignment="Right"
                                 VerticalAlignment="Center"
                                 Style="{StaticResource GlassCircleButtonStyle}"
                                 AutomationProperties.Name="Close Settings"
+                                ToolTip="Close (Esc)"
                                 Click="OnCloseClick">
                             <TextBlock Text="&#xE8BB;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="11" />
                         </Button>
                     </Grid>
 
-                    <!-- Section 1: General -->
-                    <ScrollViewer x:Name="GeneralSection" Grid.Row="1" Margin="0,14,0,0" VerticalScrollBarVisibility="Auto">
-                        <StackPanel>
-                            <TextBlock Text="Dock Position" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,6" Foreground="{DynamicResource TextPrimaryBrush}" />
-                            <ComboBox x:Name="PositionCombo" Width="200" HorizontalAlignment="Left" Margin="0,0,0,14" AutomationProperties.Name="Dock Position" SelectionChanged="OnGeneralChanged">
-                                <ComboBoxItem Content="Bottom" Tag="Bottom" />
-                                <ComboBoxItem Content="Left" Tag="Left" />
-                                <ComboBoxItem Content="Right" Tag="Right" />
-                            </ComboBox>
+                    <!-- Lazy-loaded active page host -->
+                    <ContentPresenter x:Name="PageContentHost"
+                                      Grid.Row="1"
+                                      Margin="24,0,24,18" />
 
-                            <CheckBox x:Name="AutoHideCheck" Content="Auto-hide dock when windows overlap" Style="{StaticResource GlassToggleSwitchStyle}" Click="OnGeneralChanged" />
-                            <CheckBox x:Name="AppBarCheck" Content="Reserve screen space (AppBar)" Style="{StaticResource GlassToggleSwitchStyle}" Click="OnGeneralChanged" />
-                            <CheckBox x:Name="HideTaskbarCheck" Content="Hide native Windows taskbar (restored on exit/crash)" Style="{StaticResource GlassToggleSwitchStyle}" Click="OnGeneralChanged" />
-                            <CheckBox x:Name="AllMonitorsCheck" Content="Show dock on all monitors" Style="{StaticResource GlassToggleSwitchStyle}" Click="OnGeneralChanged" />
-                            <CheckBox x:Name="StartupCheck" Content="Launch GlassDock when Windows starts" Style="{StaticResource GlassToggleSwitchStyle}" Click="OnStartupChanged" />
-                        </StackPanel>
-                    </ScrollViewer>
-
-                    <!-- Section 2: Appearance (with Live Dock Preview at top!) -->
-                    <ScrollViewer x:Name="AppearanceSection" Grid.Row="1" Margin="0,14,0,0" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
-                        <StackPanel>
-                            <!-- Live Dock Preview Canvas -->
-                            <Border CornerRadius="16" Height="116" Margin="0,0,0,16" ClipToBounds="True" BorderBrush="{DynamicResource IconPlateBorderBrush}" BorderThickness="1">
-                                <Border.Background>
-                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                        <GradientStop Color="#FF1E3A8A" Offset="0" />
-                                        <GradientStop Color="#FF7C3AED" Offset="0.52" />
-                                        <GradientStop Color="#FFEC4899" Offset="1" />
-                                    </LinearGradientBrush>
-                                </Border.Background>
-                                <Grid>
-                                    <TextBlock Text="LIVE DOCK PREVIEW"
-                                               FontSize="10"
-                                               FontWeight="SemiBold"
-                                               Foreground="#B0FFFFFF"
-                                               Margin="12,8"
-                                               VerticalAlignment="Top"
-                                               HorizontalAlignment="Left" />
-
-                                    <controls:GlassPanel x:Name="LivePreviewDock"
-                                                         CornerRadius="24"
-                                                         Padding="10,8,10,6"
-                                                         ShowShadow="True"
-                                                         VerticalAlignment="Bottom"
-                                                         HorizontalAlignment="Center"
-                                                         Margin="0,0,0,12">
-                                        <StackPanel x:Name="LivePreviewIconsPanel" Orientation="Horizontal" VerticalAlignment="Center" />
-                                    </controls:GlassPanel>
-                                </Grid>
-                            </Border>
-
-                            <!-- Theme & Glass Quality row -->
-                            <Grid Margin="0,0,0,12">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="12" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-
-                                <StackPanel Grid.Column="0">
-                                    <TextBlock Text="Theme" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6" Foreground="{DynamicResource TextPrimaryBrush}" />
-                                    <ComboBox x:Name="ThemeCombo" AutomationProperties.Name="Theme" SelectionChanged="OnAppearanceChanged">
-                                        <ComboBoxItem Content="Follow Windows (System)" Tag="System" />
-                                        <ComboBoxItem Content="Light Liquid Glass" Tag="Light" />
-                                        <ComboBoxItem Content="Dark Liquid Glass" Tag="Dark" />
-                                    </ComboBox>
-                                </StackPanel>
-
-                                <StackPanel Grid.Column="2">
-                                    <TextBlock Text="Glass Quality" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6" Foreground="{DynamicResource TextPrimaryBrush}" />
-                                    <ComboBox x:Name="GlassQualityCombo" AutomationProperties.Name="Glass Quality" SelectionChanged="OnAppearanceChanged">
-                                        <ComboBoxItem Content="High (Real Acrylic Blur)" Tag="High" />
-                                        <ComboBoxItem Content="Medium (Faux Liquid Glass)" Tag="Medium" />
-                                        <ComboBoxItem Content="Low (Reduced Transparency)" Tag="Low" />
-                                    </ComboBox>
-                                </StackPanel>
-                            </Grid>
-
-                            <!-- Accent Color Swatches -->
-                            <TextBlock Text="Accent Color" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6" Foreground="{DynamicResource TextPrimaryBrush}" />
-                            <StackPanel x:Name="AccentSwatchesPanel" Orientation="Horizontal" Margin="0,0,0,12" />
-
-                            <CheckBox x:Name="UniformPlatesCheck" Content="Uniform glass icon plates (12 px rounded backing)" Style="{StaticResource GlassToggleSwitchStyle}" Click="OnAppearanceChanged" />
-                            <CheckBox x:Name="ReducedTransparencyCheck" Content="Reduced transparency override" Style="{StaticResource GlassToggleSwitchStyle}" Click="OnAppearanceChanged" />
-
-                            <!-- Sliders -->
-                            <Grid Margin="0,10,0,2">
-                                <TextBlock Text="Blur Strength" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
-                                <TextBlock x:Name="BlurValueText" HorizontalAlignment="Right" Style="{StaticResource GlassCaptionTextStyle}" />
-                            </Grid>
-                            <Slider x:Name="BlurSlider" Minimum="0.25" Maximum="1.5" TickFrequency="0.05" IsSnapToTickEnabled="True" Style="{StaticResource GlassSliderStyle}" AutomationProperties.Name="Blur Strength" ValueChanged="OnAppearanceSliderChanged" />
-
-                            <Grid Margin="0,10,0,2">
-                                <TextBlock Text="Tint Strength" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
-                                <TextBlock x:Name="TintValueText" HorizontalAlignment="Right" Style="{StaticResource GlassCaptionTextStyle}" />
-                            </Grid>
-                            <Slider x:Name="TintSlider" Minimum="0.5" Maximum="1.5" TickFrequency="0.05" IsSnapToTickEnabled="True" Style="{StaticResource GlassSliderStyle}" AutomationProperties.Name="Tint Strength" ValueChanged="OnAppearanceSliderChanged" />
-
-                            <Grid Margin="0,10,0,2">
-                                <TextBlock Text="Icon Size" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
-                                <TextBlock x:Name="IconSizeValueText" HorizontalAlignment="Right" Style="{StaticResource GlassCaptionTextStyle}" />
-                            </Grid>
-                            <Slider x:Name="IconSizeSlider" Minimum="32" Maximum="64" TickFrequency="2" IsSnapToTickEnabled="True" Style="{StaticResource GlassSliderStyle}" AutomationProperties.Name="Icon Size" ValueChanged="OnAppearanceSliderChanged" />
-
-                            <Grid Margin="0,10,0,2">
-                                <TextBlock Text="Hover Magnification" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
-                                <TextBlock x:Name="MagValueText" HorizontalAlignment="Right" Style="{StaticResource GlassCaptionTextStyle}" />
-                            </Grid>
-                            <Slider x:Name="MagSlider" Minimum="1.0" Maximum="1.8" TickFrequency="0.05" IsSnapToTickEnabled="True" Style="{StaticResource GlassSliderStyle}" AutomationProperties.Name="Hover Magnification" ValueChanged="OnAppearanceSliderChanged" />
-
-                            <Grid Margin="0,10,0,2">
-                                <TextBlock Text="Corner Radius" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
-                                <TextBlock x:Name="CornerValueText" HorizontalAlignment="Right" Style="{StaticResource GlassCaptionTextStyle}" />
-                            </Grid>
-                            <Slider x:Name="CornerSlider" Minimum="10" Maximum="30" TickFrequency="1" IsSnapToTickEnabled="True" Style="{StaticResource GlassSliderStyle}" AutomationProperties.Name="Corner Radius" ValueChanged="OnAppearanceSliderChanged" />
-
-                            <Grid Margin="0,10,0,2">
-                                <TextBlock Text="Screen Edge Margin" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
-                                <TextBlock x:Name="MarginValueText" HorizontalAlignment="Right" Style="{StaticResource GlassCaptionTextStyle}" />
-                            </Grid>
-                            <Slider x:Name="MarginSlider" Minimum="4" Maximum="32" TickFrequency="2" IsSnapToTickEnabled="True" Style="{StaticResource GlassSliderStyle}" AutomationProperties.Name="Screen Edge Margin" ValueChanged="OnAppearanceSliderChanged" />
-                        </StackPanel>
-                    </ScrollViewer>
-
-                    <!-- Section 3: Widgets -->
-                    <ScrollViewer x:Name="WidgetsSection" Grid.Row="1" Margin="0,14,0,0" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
-                        <StackPanel>
-                            <TextBlock Text="Toggle and reorder lazy-loaded widgets:" Style="{StaticResource GlassCaptionTextStyle}" Margin="0,0,0,10" />
-                            <StackPanel x:Name="WidgetsListPanel" />
-
-                            <Border Height="1" Background="{DynamicResource SeparatorBrush}" Margin="0,14" />
-
-                            <TextBlock Text="Widget Preferences" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,8" Foreground="{DynamicResource TextPrimaryBrush}" />
-
-                            <CheckBox x:Name="Clock24HrCheck" Content="Use 24-hour clock format" Style="{StaticResource GlassToggleSwitchStyle}" Click="OnWidgetPrefsChanged" />
-                            <CheckBox x:Name="FahrenheitCheck" Content="Show weather temperature in Fahrenheit (°F)" Style="{StaticResource GlassToggleSwitchStyle}" Click="OnWidgetPrefsChanged" />
-
-                            <TextBlock Text="Weather City (leave blank for automatic IP location)" Style="{StaticResource GlassCaptionTextStyle}" Margin="0,10,0,4" />
-                            <TextBox x:Name="WeatherLocationBox" Style="{StaticResource GlassInputBoxStyle}" AutomationProperties.Name="Weather City" LostFocus="OnWidgetPrefsChanged" />
-
-                            <TextBlock Text="Optional Spotify Web API Client ID (OAuth PKCE for Like / Playlists)" Style="{StaticResource GlassCaptionTextStyle}" Margin="0,12,0,4" />
-                            <TextBox x:Name="SpotifyClientIdBox" Style="{StaticResource GlassInputBoxStyle}" AutomationProperties.Name="Spotify Client ID" LostFocus="OnWidgetPrefsChanged" />
-                        </StackPanel>
-                    </ScrollViewer>
-
-                    <!-- Section 4: Apps -->
-                    <Grid x:Name="AppsSection" Grid.Row="1" Margin="0,14,0,0" Visibility="Collapsed">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                        </Grid.RowDefinitions>
-
-                        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,12">
-                            <Button Content="+ Add App (.exe / .lnk)" Style="{StaticResource GlassPrimaryButtonStyle}" Click="OnAddPinnedAppClick" />
-                        </StackPanel>
-
-                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-                            <StackPanel x:Name="PinnedAppsListPanel" />
-                        </ScrollViewer>
+                    <!-- Sliding Glass Overlay Sheet Host (Add Item sheet & Item Edit popup) -->
+                    <Grid x:Name="OverlayDimLayer"
+                          Grid.RowSpan="2"
+                          Background="#44000000"
+                          Visibility="Collapsed"
+                          MouseLeftButtonDown="OnOverlayBackdropClick">
+                        <ContentPresenter x:Name="OverlayHost"
+                                          Margin="22"
+                                          VerticalAlignment="Center"
+                                          HorizontalAlignment="Stretch" />
                     </Grid>
+
+                    <!-- 5-Second Undo Toast at Bottom -->
+                    <Border x:Name="UndoToastBorder"
+                            Grid.Row="1"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Bottom"
+                            Margin="0,0,0,14"
+                            CornerRadius="12"
+                            Padding="14,8"
+                            Background="{DynamicResource GlassTintBrush}"
+                            BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
+                            BorderThickness="1"
+                            Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock x:Name="UndoToastText"
+                                       Text="Removed item"
+                                       FontSize="12.5"
+                                       VerticalAlignment="Center"
+                                       Foreground="{DynamicResource TextPrimaryBrush}"
+                                       Margin="0,0,12,0" />
+                            <Button Content="Undo"
+                                    Padding="10,4"
+                                    FontSize="12"
+                                    Style="{StaticResource GlassPrimaryButtonStyle}"
+                                    Click="OnUndoToastClick" />
+                        </StackPanel>
+                    </Border>
                 </Grid>
+
+                <!-- Soft "Drop to add" Drag-and-Drop Overlay across Settings Window -->
+                <Border x:Name="DropOverlay"
+                        Grid.ColumnSpan="2"
+                        CornerRadius="{StaticResource RadiusPopup}"
+                        Background="#CC0A84FF"
+                        Visibility="Collapsed"
+                        IsHitTestVisible="False">
+                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <TextBlock Text="&#xE896;"
+                                   FontFamily="{StaticResource GlassIconFontFamily}"
+                                   FontSize="34"
+                                   Foreground="White"
+                                   HorizontalAlignment="Center" />
+                        <TextBlock Text="Drop to add to GlassDock"
+                                   FontFamily="{StaticResource GlassDisplayFontFamily}"
+                                   FontSize="18"
+                                   FontWeight="SemiBold"
+                                   Foreground="White"
+                                   Margin="0,8,0,0" />
+                    </StackPanel>
+                </Border>
             </Grid>
         </controls:GlassPanel>
     </Grid>

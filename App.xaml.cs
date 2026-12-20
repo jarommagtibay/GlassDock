@@ -15,10 +15,14 @@ public partial class App : Application
     private Mutex? _instanceMutex;
     private DockConfig? _config;
     private ConfigService? _configService;
+    private SettingsService? _settingsService;
     private ThemeService? _themeService;
     private IconCacheService? _iconCacheService;
+    private TrayIconService? _trayIconService;
     private DockWindow? _primaryDock;
     private readonly List<DockWindow> _secondaryDocks = [];
+
+    public SettingsService? SettingsService => _settingsService;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -73,7 +77,12 @@ public partial class App : Application
             Logger.Info($"Starting GlassDock (OS: {Environment.OSVersion.Version}, AcrylicSupported: {WindowBackdropHelper.IsAcrylicSupported})");
 
             _configService = new ConfigService();
-            _config = await _configService.LoadAsync();
+            _settingsService = new SettingsService();
+            _config = await _settingsService.LoadAsync();
+            if (_settingsService.WasRecoveredFromCorruption)
+            {
+                SettingsService.ShowQuietToast("Settings were reset from backup or defaults");
+            }
 
             _themeService = new ThemeService(_config.Appearance);
             _iconCacheService = new IconCacheService();
@@ -87,6 +96,11 @@ public partial class App : Application
 
             _primaryDock.Show();
             SyncMonitorDocks();
+
+            _trayIconService = new TrayIconService(
+                onOpenSettings: () => Dispatcher.BeginInvoke(() => _primaryDock?.OpenSettingsWindow()),
+                onReload: () => Dispatcher.BeginInvoke(() => RefreshAllDocksFromSettings("All")),
+                onExit: () => Dispatcher.BeginInvoke(() => Shutdown(0)));
         }
         catch (Exception ex)
         {
@@ -130,13 +144,32 @@ public partial class App : Application
         }
     }
 
-    public void RefreshAllDocksFromSettings()
+    public void RefreshAllDocksFromSettings(string category = "All")
     {
-        if (_config is null || _themeService is null) return;
+        if (_settingsService is null || _themeService is null) return;
+        _config = _settingsService.Current;
 
-        _themeService.UpdateFromConfig(_config.Appearance);
-        _primaryDock?.ReloadFromConfig();
-        SyncMonitorDocks();
+        if (category is "All" or "Look")
+        {
+            _themeService.UpdateFromConfig(_config.Appearance);
+        }
+
+        bool reloadItems = category is "All" or "Items";
+        bool reloadWidgets = category is "All" or "Widgets";
+
+        _primaryDock?.ReloadFromConfig(reloadItems, reloadWidgets);
+
+        if (category is "All" or "Dock")
+        {
+            SyncMonitorDocks();
+        }
+        else
+        {
+            foreach (var sec in _secondaryDocks)
+            {
+                sec.ReloadFromConfig(reloadItems, reloadWidgets);
+            }
+        }
     }
 
     public void OpenStyleGallery()
@@ -225,6 +258,13 @@ public partial class App : Application
         _secondaryDocks.Clear();
 
         PerformEmergencyCleanup();
+        _trayIconService?.Dispose();
+
+        if (_settingsService is not null)
+        {
+            _settingsService.Dispose();
+        }
+
         if (_themeService is not null)
         {
             _themeService.ThemeChanged -= OnThemeChanged;
