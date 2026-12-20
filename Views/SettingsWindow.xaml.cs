@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -10,13 +11,73 @@ using GlassDock.Services;
 
 namespace GlassDock.Views;
 
+internal readonly record struct SettingsSearchEntry(string Label, string PageKey, string MatchText, string Keywords);
+
 /// <summary>
-/// Minimal, calm 760x520 Liquid Glass Settings window with lazy-loaded tabs
-/// (Items, Look, Dock, Widgets, About), Undo toast, sliding Add sheet,
+/// Standalone Liquid Glass Settings window with minimize/close controls, smooth frameless resizing,
+/// saved window bounds &amp; last page (validated against connected monitors), cross-page sidebar search,
+/// lazy-loaded tabs (Items, Look, Dock, Widgets, About), Undo toast, sliding Add sheet,
 /// Item Edit popup, and drag-and-drop onto Settings.
 /// </summary>
 public partial class SettingsWindow : Window
 {
+    internal static readonly SettingsSearchEntry[] SearchCatalog =
+    [
+        // Items
+        new("Dock items", "Items", "Dock items", "apps pinned shortcuts reorder"),
+        new("Add item", "Items", "Add item", "pin app folder website shortcut store uwp"),
+        // Look
+        new("Presets", "Look", "Presets", "crystal midnight sky aurora graphite style"),
+        new("Theme", "Look", "Theme", "auto light dark appearance mode"),
+        new("Accent color", "Look", "Accent color", "hue hex swatch match windows color"),
+        new("Match Windows accent", "Look", "Match Windows accent", "color theme system"),
+        new("Refraction", "Look", "Refraction", "liquid glass bend lens bevel shader"),
+        new("Edge thickness", "Look", "Edge thickness", "liquid glass rim bevel width"),
+        new("Clarity (blur)", "Look", "Clarity (blur)", "liquid glass blur sharp clear"),
+        new("Tint", "Look", "Tint", "liquid glass opacity color"),
+        new("Highlight", "Look", "Highlight", "liquid glass specular rim glow fresnel"),
+        new("Corner roundness", "Look", "Corner roundness", "radius pill rounded corners"),
+        new("Wallpaper adaptive tint", "Look", "Wallpaper adaptive tint", "background color blend"),
+        new("Show GlassDock in screenshots and recordings", "Look", "Show GlassDock in screenshots", "capture screen recording fallback wda"),
+        // Dock
+        new("Icon size", "Dock", "Icon size", "scale pixels dock size"),
+        new("Magnification", "Dock", "Magnification", "hover zoom macos bounce"),
+        new("Icon spacing", "Dock", "Icon spacing", "gap padding"),
+        new("Position", "Dock", "Position", "bottom left right edge"),
+        new("Screen edge margin", "Dock", "Screen edge margin", "gap offset bottom"),
+        new("Reserve screen space", "Dock", "Reserve screen space", "appbar maximize work area"),
+        new("Auto-hide dock", "Dock", "Auto-hide dock", "hide overlap slide"),
+        new("Auto-hide delay", "Dock", "Auto-hide delay", "timer seconds hover"),
+        new("Hide Windows taskbar", "Dock", "Hide Windows taskbar", "replace taskbar shell"),
+        new("Show running-app dots", "Dock", "Show running-app dots", "indicator active"),
+        new("Show labels on hover", "Dock", "Show labels on hover", "tooltips names"),
+        new("Uniform icon plates", "Dock", "Uniform icon plates", "rounded square background"),
+        new("Show all running apps", "Dock", "Show all running apps", "unpinned open windows"),
+        new("Show on all monitors", "Dock", "Show on all monitors", "multi-monitor displays"),
+        new("Start with Windows", "Dock", "Start with Windows", "startup boot autostart launch"),
+        new("Search button", "Dock", "Search button", "taskbar windows search win+s"),
+        new("Task View button", "Dock", "Task View button", "taskbar virtual desktops win+tab"),
+        new("Notification Center button", "Dock", "Notification Center button", "taskbar action center win+n"),
+        new("Open Settings hotkey", "Dock", "Open Settings hotkey", "shortcut keyboard ctrl+alt+d"),
+        // Widgets
+        new("Clock & Calendar", "Widgets", "Clock", "time date 24-hour calendar"),
+        new("Spotify & Media", "Widgets", "Media", "music player spotify album art"),
+        new("Quick Settings", "Widgets", "Quick Settings", "volume brightness wifi bluetooth battery"),
+        new("Weather", "Widgets", "Weather", "forecast temperature celsius fahrenheit location"),
+        new("Sticky Notes", "Widgets", "Sticky Notes", "notes memo pastel"),
+        new("Clipboard History", "Widgets", "Clipboard History", "copy paste snippets"),
+        new("Pomodoro Timer", "Widgets", "Pomodoro", "focus break timer minutes"),
+        new("System Monitor", "Widgets", "System Monitor", "cpu ram network graph"),
+        // About
+        new("Open Config Folder", "About", "Open Config Folder", "appdata json file"),
+        new("Diagnostics", "About", "Diagnostics", "debug windows filter fallback glass report"),
+        new("Export settings", "About", "Export settings", "backup json save"),
+        new("Import settings", "About", "Import settings", "restore json load"),
+        new("Restore Windows taskbar", "About", "Restore Windows taskbar", "unhide recovery shell"),
+        new("Quit GlassDock", "About", "Quit GlassDock", "exit close shutdown"),
+        new("Reset to default", "About", "Reset to default", "factory clear wipe")
+    ];
+
     private readonly SettingsService _settingsService;
     private readonly IconCacheService _iconCache;
     private readonly IReadOnlyList<WidgetDescriptor> _availableWidgets;
@@ -26,6 +87,8 @@ public partial class SettingsWindow : Window
     private readonly DispatcherTimer _undoTimer;
     private readonly DesktopBackdropCaptureService _shellLiquidCapture;
     private Action? _pendingUndoAction;
+    private bool _boundsInitialized;
+    private bool _suppressBoundsSave;
 
     public SettingsService SettingsService => _settingsService;
     public IconCacheService IconCache => _iconCache;
@@ -46,6 +109,7 @@ public partial class SettingsWindow : Window
         ShowWelcomeBanner = showWelcomeBanner;
 
         InitializeComponent();
+        ApplySavedWindowBounds();
 
         HotkeyHintText.Text = _settingsService.Current.Behavior.SettingsHotkey;
 
@@ -58,16 +122,91 @@ public partial class SettingsWindow : Window
 
         Loaded += (_, _) =>
         {
-            NavigateToTab("Items");
+            string startPage = ShowWelcomeBanner
+                ? "Items"
+                : _settingsService.Current.SettingsWindow.LastPage;
+            SelectTab(startPage);
+            _boundsInitialized = true;
             SyncShellLiquidGlass();
         };
-        LocationChanged += (_, _) => _shellLiquidCapture.ForceRecaptureOnce();
+        LocationChanged += (_, _) =>
+        {
+            _shellLiquidCapture.ForceRecaptureOnce();
+            PersistCurrentWindowBounds(saveNow: false);
+        };
+        SizeChanged += (_, _) =>
+        {
+            if (IsLoaded) _shellLiquidCapture.ForceRecaptureOnce();
+            PersistCurrentWindowBounds(saveNow: false);
+        };
         Closed += (_, _) =>
         {
+            PersistCurrentWindowBounds(saveNow: true);
             _undoTimer.Stop();
             _shellLiquidCapture.Dispose();
         };
         PreviewKeyDown += OnSettingsKeyDown;
+    }
+
+    internal static List<SettingsSearchEntry> SearchSettings(string query)
+    {
+        if (string.IsNullOrWhiteSpace(query)) return [];
+        string q = query.Trim();
+
+        return SearchCatalog
+            .Where(e => e.Label.Contains(q, StringComparison.OrdinalIgnoreCase)
+                     || e.PageKey.Contains(q, StringComparison.OrdinalIgnoreCase)
+                     || e.Keywords.Contains(q, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(e => e.Label.StartsWith(q, StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(e => e.Label.Contains(q, StringComparison.OrdinalIgnoreCase))
+            .Take(12)
+            .ToList();
+    }
+
+    private void ApplySavedWindowBounds()
+    {
+        _suppressBoundsSave = true;
+        try
+        {
+            var saved = _settingsService.Current.SettingsWindow;
+            var monitors = MonitorHelper.GetAllMonitors().Select(m => m.WorkAreaPx).ToList();
+            var dpi = VisualTreeHelper.GetDpi(this);
+            var (useSaved, left, top, width, height) = SettingsService.ValidateSettingsWindowBounds(
+                saved, monitors, dpi.DpiScaleX, dpi.DpiScaleY);
+
+            Width = width;
+            Height = height;
+
+            if (useSaved)
+            {
+                WindowStartupLocation = WindowStartupLocation.Manual;
+                Left = left;
+                Top = top;
+            }
+            else
+            {
+                WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            }
+        }
+        finally
+        {
+            _suppressBoundsSave = false;
+        }
+    }
+
+    private void PersistCurrentWindowBounds(bool saveNow)
+    {
+        if (!_boundsInitialized || _suppressBoundsSave || WindowState != WindowState.Normal) return;
+        if (double.IsNaN(Left) || double.IsNaN(Top) || Width < MinWidth || Height < MinHeight) return;
+
+        var sw = _settingsService.Current.SettingsWindow;
+        sw.Left = Math.Round(Left);
+        sw.Top = Math.Round(Top);
+        sw.Width = Math.Round(Width);
+        sw.Height = Math.Round(Height);
+
+        if (saveNow) _ = _settingsService.SaveImmediateAsync();
+        else _settingsService.ScheduleDebouncedSave();
     }
 
     public void NotifyDockLive(string category, bool saveNow = false)
@@ -171,14 +310,26 @@ public partial class SettingsWindow : Window
 
     public void FocusAndEditItem(string itemId)
     {
-        TabItems.IsChecked = true;
-        NavigateToTab("Items");
+        SelectTab("Items");
 
         var item = _settingsService.Current.PinnedApps.FirstOrDefault(p => p.Id.Equals(itemId, StringComparison.OrdinalIgnoreCase));
         if (item is not null)
         {
             OpenItemEditOverlay(item);
         }
+    }
+
+    public void SelectTab(string tabKey)
+    {
+        switch (tabKey)
+        {
+            case "Look": TabLook.IsChecked = true; break;
+            case "Dock": TabDock.IsChecked = true; break;
+            case "Widgets": TabWidgets.IsChecked = true; break;
+            case "About": TabAbout.IsChecked = true; break;
+            default: tabKey = "Items"; TabItems.IsChecked = true; break;
+        }
+        NavigateToTab(tabKey);
     }
 
     public void ShowOverlay(UIElement content)
@@ -252,6 +403,12 @@ public partial class SettingsWindow : Window
         }
 
         PageContentHost.Content = page;
+
+        if (!string.Equals(_settingsService.Current.SettingsWindow.LastPage, tabKey, StringComparison.Ordinal))
+        {
+            _settingsService.Current.SettingsWindow.LastPage = tabKey;
+            _settingsService.ScheduleDebouncedSave();
+        }
     }
 
     private string GetActiveTabKey() =>
@@ -268,12 +425,174 @@ public partial class SettingsWindow : Window
         NavigateToTab(GetActiveTabKey());
     }
 
+    #region Sidebar Global Search & Jump-to-Row
+
+    private void OnSidebarSearchTextChanged(object sender, TextChangedEventArgs e)
+    {
+        string query = SidebarSearchBox.Text.Trim();
+        bool hasQuery = !string.IsNullOrEmpty(query);
+        SidebarSearchPlaceholder.Visibility = hasQuery ? Visibility.Collapsed : Visibility.Visible;
+        SidebarSearchClearBtn.Visibility = hasQuery ? Visibility.Visible : Visibility.Collapsed;
+        SidebarTabsPanel.Visibility = hasQuery ? Visibility.Collapsed : Visibility.Visible;
+        SidebarSearchResultsScroll.Visibility = hasQuery ? Visibility.Visible : Visibility.Collapsed;
+
+        SidebarSearchResultsPanel.Children.Clear();
+        if (!hasQuery) return;
+
+        var matches = SearchSettings(query);
+        if (matches.Count == 0)
+        {
+            var empty = new TextBlock
+            {
+                Text = "No matching settings",
+                Margin = new Thickness(8, 12, 8, 0)
+            };
+            empty.SetResourceReference(FrameworkElement.StyleProperty, "GlassCaptionTextStyle");
+            SidebarSearchResultsPanel.Children.Add(empty);
+            return;
+        }
+
+        foreach (var entry in matches)
+        {
+            var captured = entry;
+            var stack = new StackPanel();
+            var lbl = new TextBlock
+            {
+                Text = captured.Label,
+                FontSize = 12,
+                FontWeight = FontWeights.Medium,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            lbl.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+
+            var pageCap = new TextBlock { Text = captured.PageKey, FontSize = 10.5 };
+            pageCap.SetResourceReference(FrameworkElement.StyleProperty, "GlassCaptionTextStyle");
+
+            stack.Children.Add(lbl);
+            stack.Children.Add(pageCap);
+
+            var btn = new Button
+            {
+                Content = stack,
+                MinHeight = 38,
+                Padding = new Thickness(9, 5, 9, 5),
+                Margin = new Thickness(0, 0, 0, 4)
+            };
+            btn.SetResourceReference(FrameworkElement.StyleProperty, "GlassListRowButtonStyle");
+            btn.Click += (_, _) => JumpToSetting(captured);
+            SidebarSearchResultsPanel.Children.Add(btn);
+        }
+    }
+
+    private void OnSidebarSearchKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            var first = SearchSettings(SidebarSearchBox.Text).FirstOrDefault();
+            if (!string.IsNullOrEmpty(first.Label))
+            {
+                e.Handled = true;
+                JumpToSetting(first);
+            }
+        }
+    }
+
+    private void OnClearSidebarSearchClick(object sender, RoutedEventArgs e)
+    {
+        SidebarSearchBox.Text = string.Empty;
+        SidebarSearchBox.Focus();
+    }
+
+    private void JumpToSetting(SettingsSearchEntry entry)
+    {
+        CloseOverlay();
+        SidebarSearchBox.Text = string.Empty;
+        SelectTab(entry.PageKey);
+
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (PageContentHost.Content is not DependencyObject pageRoot) return;
+            var target = FindMatchingSettingElement(pageRoot, entry.MatchText);
+            if (target is null) return;
+
+            target.BringIntoView();
+            PulseElementHighlight(target);
+        }, DispatcherPriority.Loaded);
+    }
+
+    private static FrameworkElement? FindMatchingSettingElement(DependencyObject root, string matchText)
+    {
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is CheckBox cb && cb.Content is string cbText && cbText.Contains(matchText, StringComparison.OrdinalIgnoreCase))
+                return cb;
+            if (child is Button btn && btn.Content is string btnText && btnText.Contains(matchText, StringComparison.OrdinalIgnoreCase))
+                return btn;
+            if (child is TextBlock tb && !string.IsNullOrEmpty(tb.Text) && tb.Text.Contains(matchText, StringComparison.OrdinalIgnoreCase))
+                return tb;
+
+            var nested = FindMatchingSettingElement(child, matchText);
+            if (nested is not null) return nested;
+        }
+        return null;
+    }
+
+    private static void PulseElementHighlight(FrameworkElement element)
+    {
+        if (!GlassWindowHelper.AreAnimationsEnabled()) return;
+        var anim = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(720) };
+        anim.KeyFrames.Add(new EasingDoubleKeyFrame(1.0, KeyTime.FromPercent(0.0)));
+        anim.KeyFrames.Add(new EasingDoubleKeyFrame(0.32, KeyTime.FromPercent(0.28)));
+        anim.KeyFrames.Add(new EasingDoubleKeyFrame(1.0, KeyTime.FromPercent(0.58)));
+        anim.KeyFrames.Add(new EasingDoubleKeyFrame(0.42, KeyTime.FromPercent(0.80)));
+        anim.KeyFrames.Add(new EasingDoubleKeyFrame(1.0, KeyTime.FromPercent(1.0)));
+        element.BeginAnimation(OpacityProperty, anim);
+    }
+
+    #endregion
+
+    #region Window Controls & Frameless Resizing
+
     private void OnTitleBarMouseDown(object sender, MouseButtonEventArgs e)
     {
         if (e.LeftButton == MouseButtonState.Pressed) DragMove();
     }
 
+    private void OnMinimizeClick(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
     private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
+
+    private void OnResizeLeftDelta(object sender, DragDeltaEventArgs e)
+    {
+        double nextW = Math.Clamp(Width - e.HorizontalChange, MinWidth, 1400);
+        double delta = Width - nextW;
+        Left += delta;
+        Width = nextW;
+    }
+
+    private void OnResizeRightDelta(object sender, DragDeltaEventArgs e) =>
+        Width = Math.Clamp(Width + e.HorizontalChange, MinWidth, 1400);
+
+    private void OnResizeTopDelta(object sender, DragDeltaEventArgs e)
+    {
+        double nextH = Math.Clamp(Height - e.VerticalChange, MinHeight, 980);
+        double delta = Height - nextH;
+        Top += delta;
+        Height = nextH;
+    }
+
+    private void OnResizeBottomDelta(object sender, DragDeltaEventArgs e) =>
+        Height = Math.Clamp(Height + e.VerticalChange, MinHeight, 980);
+
+    private void OnResizeBottomRightDelta(object sender, DragDeltaEventArgs e)
+    {
+        Width = Math.Clamp(Width + e.HorizontalChange, MinWidth, 1400);
+        Height = Math.Clamp(Height + e.VerticalChange, MinHeight, 980);
+    }
+
+    #endregion
 
     private void OnOverlayBackdropClick(object sender, MouseButtonEventArgs e)
     {
@@ -296,6 +615,7 @@ public partial class SettingsWindow : Window
         {
             e.Handled = true;
             if (OverlayDimLayer.Visibility == Visibility.Visible) CloseOverlay();
+            else if (!string.IsNullOrEmpty(SidebarSearchBox.Text)) SidebarSearchBox.Text = string.Empty;
             else Close();
         }
     }
@@ -366,7 +686,7 @@ public partial class SettingsWindow : Window
             addedAny = true;
         }
 
-        TabItems.IsChecked = true;
+        SelectTab("Items");
         if (addedAny)
         {
             NotifyDockLive("Items", saveNow: true);

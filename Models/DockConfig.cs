@@ -77,8 +77,18 @@ public sealed class DockConfig
     public AppearanceConfig Appearance { get; set; } = new();
     public BehaviorConfig Behavior { get; set; } = new();
     public WidgetSettingsConfig Widgets { get; set; } = new();
+    public SettingsWindowConfig SettingsWindow { get; set; } = new();
     public List<PinnedAppConfig> PinnedApps { get; set; } = [];
     public List<string> EnabledWidgets { get; set; } = ["clock", "quicksettings", "media"];
+}
+
+public sealed class SettingsWindowConfig
+{
+    public double? Left { get; set; }
+    public double? Top { get; set; }
+    public double Width { get; set; } = 832.0;
+    public double Height { get; set; } = 586.0;
+    public string LastPage { get; set; } = "Items";
 }
 
 public sealed class AppearanceConfig

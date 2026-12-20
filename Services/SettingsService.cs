@@ -48,6 +48,7 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
         Current.Appearance = source.Appearance;
         Current.Behavior = source.Behavior;
         Current.Widgets = source.Widgets;
+        Current.SettingsWindow = source.SettingsWindow;
         Current.PinnedApps = source.PinnedApps;
         Current.EnabledWidgets = source.EnabledWidgets;
     }
@@ -356,6 +357,7 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
         config.Appearance ??= new AppearanceConfig();
         config.Behavior ??= new BehaviorConfig();
         config.Widgets ??= new WidgetSettingsConfig();
+        config.SettingsWindow ??= new SettingsWindowConfig();
         config.PinnedApps ??= [];
         config.EnabledWidgets ??= ["clock", "media"];
 
@@ -437,6 +439,13 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
         config.Widgets.PomodoroWorkMinutes = Math.Clamp(config.Widgets.PomodoroWorkMinutes, 1, 120);
         config.Widgets.PomodoroBreakMinutes = Math.Clamp(config.Widgets.PomodoroBreakMinutes, 1, 60);
 
+        config.SettingsWindow.Width = Math.Clamp(config.SettingsWindow.Width, 720.0, 1400.0);
+        config.SettingsWindow.Height = Math.Clamp(config.SettingsWindow.Height, 500.0, 980.0);
+        if (config.SettingsWindow.LastPage is not ("Items" or "Look" or "Dock" or "Widgets" or "About"))
+        {
+            config.SettingsWindow.LastPage = "Items";
+        }
+
         foreach (var item in config.PinnedApps)
         {
             if (string.IsNullOrWhiteSpace(item.Id)) item.Id = Guid.NewGuid().ToString("N");
@@ -445,6 +454,50 @@ public sealed class SettingsService : INotifyPropertyChanged, IDisposable
         }
 
         return migrated;
+    }
+
+    /// <summary>
+    /// Validates saved Settings window bounds against all currently connected monitors.
+    /// Returns UseSavedPosition=false if the saved rect is missing or no longer on a connected monitor.
+    /// </summary>
+    internal static (bool UseSavedPosition, double Left, double Top, double Width, double Height) ValidateSettingsWindowBounds(
+        SettingsWindowConfig saved,
+        IReadOnlyList<NativeMethods.RECT> monitorWorkAreasPx,
+        double dpiX,
+        double dpiY)
+    {
+        double w = Math.Clamp(saved.Width, 720.0, 1400.0);
+        double h = Math.Clamp(saved.Height, 500.0, 980.0);
+
+        if (!saved.Left.HasValue || !saved.Top.HasValue
+            || double.IsNaN(saved.Left.Value) || double.IsNaN(saved.Top.Value)
+            || monitorWorkAreasPx.Count == 0)
+        {
+            return (false, 0, 0, w, h);
+        }
+
+        double scaleX = dpiX > 0 ? dpiX : 1.0;
+        double scaleY = dpiY > 0 ? dpiY : 1.0;
+
+        int winLeftPx = (int)Math.Round(saved.Left.Value * scaleX);
+        int winTopPx = (int)Math.Round(saved.Top.Value * scaleY);
+        int winRightPx = winLeftPx + (int)Math.Round(w * scaleX);
+        int winBottomPx = winTopPx + (int)Math.Round(h * scaleY);
+
+        foreach (var mon in monitorWorkAreasPx)
+        {
+            int interW = Math.Min(winRightPx, mon.Right) - Math.Max(winLeftPx, mon.Left);
+            int interH = Math.Min(winBottomPx, mon.Bottom) - Math.Max(winTopPx, mon.Top);
+            // Require at least 160x100 physical px visible inside a connected monitor's work area
+            if (interW >= 160 && interH >= 100)
+            {
+                double maxW = Math.Max(720.0, (mon.Width / scaleX) + 72.0);
+                double maxH = Math.Max(500.0, (mon.Height / scaleY) + 66.0);
+                return (true, saved.Left.Value, saved.Top.Value, Math.Min(w, maxW), Math.Min(h, maxH));
+            }
+        }
+
+        return (false, 0, 0, w, h);
     }
 
     public static DockItemType InferItemType(string? target, bool isUwpFlag = false)

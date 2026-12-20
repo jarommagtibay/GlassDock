@@ -124,6 +124,40 @@ internal static class AboutPageBuilder
         ioRow.Children.Add(importBtn);
         stack.Children.Add(ioRow);
 
+        // Always-visible Taskbar Recovery & Quit controls
+        var safetyRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 14) };
+
+        var restoreTaskbarBtn = new Button { Content = "Restore Windows taskbar", Margin = new Thickness(0, 0, 10, 0) };
+        restoreTaskbarBtn.SetResourceReference(FrameworkElement.StyleProperty, "GlassSecondaryButtonStyle");
+        restoreTaskbarBtn.Click += (_, _) =>
+        {
+            host.SettingsService.Current.Behavior.HideWindowsTaskbar = false;
+            host.SettingsService.Current.Behavior.ReserveScreenSpace = false;
+            TaskbarHelper.RestoreAllTaskbars(force: true);
+            AppBarHelper.UnregisterAll();
+            host.NotifyDockLive("Dock", saveNow: true);
+            host.InvalidateTab("Dock");
+            SettingsService.ShowQuietToast("Windows taskbar restored");
+        };
+
+        var quitBtn = new Button
+        {
+            Content = "Quit GlassDock",
+            Foreground = (Brush)Application.Current.Resources["DangerBrush"]
+        };
+        quitBtn.SetResourceReference(FrameworkElement.StyleProperty, "GlassSecondaryButtonStyle");
+        quitBtn.Foreground = (Brush)Application.Current.Resources["DangerBrush"];
+        quitBtn.Click += (_, _) =>
+        {
+            AppBarHelper.UnregisterAll();
+            TaskbarHelper.RestoreAllTaskbars(force: true);
+            Application.Current.Shutdown(0);
+        };
+
+        safetyRow.Children.Add(restoreTaskbarBtn);
+        safetyRow.Children.Add(quitBtn);
+        stack.Children.Add(safetyRow);
+
         // Reset to default with calm inline confirmation
         var confirmPanel = new Border
         {

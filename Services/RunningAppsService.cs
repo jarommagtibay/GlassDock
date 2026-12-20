@@ -224,7 +224,20 @@ public sealed class RunningAppsService : IDisposable
                 }
 
                 NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
-                if (pid == 0 || pid == _ownProcessId) return true;
+                if (pid == 0) return true;
+
+                bool isOwnSettingsWindow = false;
+                if (pid == _ownProcessId)
+                {
+                    // Allow GlassDock's standalone Settings window to appear in the dock while open;
+                    // exclude the dock itself, backdrop, popups, tooltips, and Quick Launcher.
+                    string ownTitle = GetWindowTitle(hwnd);
+                    if (!ownTitle.Equals("GlassDock Settings", StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
+                    isOwnSettingsWindow = true;
+                }
 
                 string exePath = QueryProcessPath(pid);
                 string procName = !string.IsNullOrEmpty(exePath)
@@ -265,13 +278,17 @@ public sealed class RunningAppsService : IDisposable
                     || className.Equals("ApplicationFrameWindow", StringComparison.OrdinalIgnoreCase))
                     exePath = StoreTarget(pid) ?? exePath;
 
-                string groupKey = !string.IsNullOrWhiteSpace(exePath)
-                    ? exePath.ToLowerInvariant()
-                    : procName.ToLowerInvariant();
+                string groupKey = isOwnSettingsWindow
+                    ? "glassdock-settings"
+                    : !string.IsNullOrWhiteSpace(exePath)
+                        ? exePath.ToLowerInvariant()
+                        : procName.ToLowerInvariant();
 
                 if (!grouped.TryGetValue(groupKey, out var entry))
                 {
-                    string displayName = DeriveFriendlyAppName(exePath, procName, title);
+                    string displayName = isOwnSettingsWindow
+                        ? "GlassDock Settings"
+                        : DeriveFriendlyAppName(exePath, procName, title);
                     entry = (displayName, exePath, procName, (int)pid, new List<IntPtr>(), new List<AppWindowEntry>(), hwnd);
                     grouped[groupKey] = entry;
                 }

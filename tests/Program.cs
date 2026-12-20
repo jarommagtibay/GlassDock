@@ -201,9 +201,30 @@ try
         await Task.WhenAll(pending);
         Check(File.ReadAllText(service.ConfigFilePath) == service.SerializeSnapshot(), "Queued snapshots");
         live.Appearance.IconSize = 57;
+        live.SettingsWindow.Left = 240;
+        live.SettingsWindow.Top = 120;
+        live.SettingsWindow.Width = 900;
+        live.SettingsWindow.Height = 640;
+        live.SettingsWindow.LastPage = "Dock";
         service.NotifySettingChanged();
     }
     using var second = new SettingsService(dir.FullName);
-    Check((await second.LoadAsync()).Appearance.IconSize == 57, "Shutdown flush and restart");
+    var reloaded = await second.LoadAsync();
+    Check(reloaded.Appearance.IconSize == 57 && reloaded.SettingsWindow.LastPage == "Dock" &&
+        reloaded.SettingsWindow.Width == 900 && reloaded.SettingsWindow.Left == 240,
+        "Shutdown flush persists Settings window bounds and last page");
+
+    var primaryMon = new[] { new NativeMethods.RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1040 } };
+    var validBounds = SettingsService.ValidateSettingsWindowBounds(reloaded.SettingsWindow, primaryMon, 1.0, 1.0);
+    Check(validBounds.UseSavedPosition && validBounds.Left == 240 && validBounds.Width == 900,
+        "Saved Settings bounds accepted when on connected monitor");
+    var offscreen = new SettingsWindowConfig { Left = 3400, Top = 200, Width = 832, Height = 586 };
+    var fallbackBounds = SettingsService.ValidateSettingsWindowBounds(offscreen, primaryMon, 1.0, 1.0);
+    Check(!fallbackBounds.UseSavedPosition && fallbackBounds.Width == 832,
+        "Disconnected monitor Settings bounds fall back to centered screen");
+    Check(SettingsWindow.SearchSettings("taskbar").Any(m => m.PageKey == "Dock") &&
+        SettingsWindow.SearchSettings("refraction").Any(m => m.PageKey == "Look") &&
+        SettingsWindow.SearchSettings("quit").Any(m => m.PageKey == "About"),
+        "Cross-page Settings sidebar search finds matches across pages");
 }
 finally { dir.Delete(true); }

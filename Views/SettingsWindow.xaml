@@ -6,10 +6,13 @@
         WindowStyle="None"
         AllowsTransparency="True"
         Background="Transparent"
-        ResizeMode="NoResize"
+        ShowInTaskbar="True"
+        ResizeMode="CanResize"
         WindowStartupLocation="CenterScreen"
         Width="832"
         Height="586"
+        MinWidth="720"
+        MinHeight="500"
         AllowDrop="True"
         DragEnter="OnWindowDragEnter"
         DragOver="OnWindowDragOver"
@@ -49,38 +52,48 @@
                 </Setter.Value>
             </Setter>
         </Style>
+
+        <Style x:Key="InvisibleResizeThumb" TargetType="{x:Type Thumb}">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type Thumb}">
+                        <Border Background="Transparent" />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
-    <!-- 36px left/right + 24px top + 42px bottom shadow padding around the 760x520 Liquid Glass surface -->
+    <!-- 36px left/right + 24px top + 42px bottom shadow padding around the resizable Liquid Glass shell -->
     <Grid Margin="36,24,36,42" Background="Transparent">
         <controls:GlassPanel x:Name="ShellGlassPanel"
                              MouseMove="OnSidebarMouseMove"
                              MouseLeave="OnSidebarMouseLeave"
-                             Width="760"
-                             Height="520"
                              CornerRadius="{StaticResource RadiusPopup}"
                              Padding="0">
             <Grid>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="176" />
+                    <ColumnDefinition Width="196" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
 
-                <!-- Sidebar shares the shell backdrop -->
+                <!-- Left Sidebar: Branding, Global Search, 5 Sections (Items/Look/Dock/Widgets/About), Hotkey hint -->
                 <Border Grid.Column="0"
-                                     Background="#0CFFFFFF"
-                                     BorderThickness="0,0,1,0"
-                                     BorderBrush="#22FFFFFF"
-                                     CornerRadius="20,0,0,20"
-                                     Padding="12,18,12,14">
+                        Background="#0CFFFFFF"
+                        BorderThickness="0,0,1,0"
+                        BorderBrush="#22FFFFFF"
+                        CornerRadius="20,0,0,20"
+                        Padding="12,18,12,14">
                     <Grid>
                         <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
-                        <StackPanel Grid.Row="0" Margin="10,0,0,18" Background="Transparent" MouseLeftButtonDown="OnTitleBarMouseDown">
+                        <StackPanel Grid.Row="0" Margin="8,0,0,12" Background="Transparent" MouseLeftButtonDown="OnTitleBarMouseDown">
                             <TextBlock Text="GlassDock"
                                        FontFamily="{StaticResource GlassDisplayFontFamily}"
                                        FontSize="17"
@@ -91,7 +104,60 @@
                                        Margin="0,1,0,0" />
                         </StackPanel>
 
-                        <StackPanel Grid.Row="1">
+                        <!-- Cross-page Settings Search Box -->
+                        <Border Grid.Row="1"
+                                CornerRadius="10"
+                                Padding="8,5"
+                                Margin="2,0,2,10"
+                                Background="{DynamicResource GlassSubtleFillBrush}"
+                                BorderBrush="{DynamicResource IconPlateBorderBrush}"
+                                BorderThickness="1">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0"
+                                           Text="&#xE721;"
+                                           FontFamily="{StaticResource GlassIconFontFamily}"
+                                           FontSize="12"
+                                           VerticalAlignment="Center"
+                                           Margin="0,0,6,0"
+                                           Foreground="{DynamicResource TextSecondaryBrush}" />
+                                <TextBox x:Name="SidebarSearchBox"
+                                         Grid.Column="1"
+                                         Background="Transparent"
+                                         BorderThickness="0"
+                                         FontSize="12"
+                                         VerticalContentAlignment="Center"
+                                         Foreground="{DynamicResource TextPrimaryBrush}"
+                                         CaretBrush="{DynamicResource AccentBrush}"
+                                         AutomationProperties.Name="Search settings"
+                                         TextChanged="OnSidebarSearchTextChanged"
+                                         PreviewKeyDown="OnSidebarSearchKeyDown" />
+                                <TextBlock x:Name="SidebarSearchPlaceholder"
+                                           Grid.Column="1"
+                                           Text="Search settings..."
+                                           FontSize="12"
+                                           VerticalAlignment="Center"
+                                           IsHitTestVisible="False"
+                                           Foreground="{DynamicResource TextDisabledBrush}" />
+                                <Button x:Name="SidebarSearchClearBtn"
+                                        Grid.Column="2"
+                                        Width="18"
+                                        Height="18"
+                                        Visibility="Collapsed"
+                                        Style="{StaticResource GlassCircleButtonStyle}"
+                                        ToolTip="Clear search"
+                                        Click="OnClearSidebarSearchClick">
+                                    <TextBlock Text="&#xE8BB;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="8" />
+                                </Button>
+                            </Grid>
+                        </Border>
+
+                        <!-- Standard 5 Sidebar Sections (shown when search is empty) -->
+                        <StackPanel x:Name="SidebarTabsPanel" Grid.Row="2">
                             <RadioButton x:Name="TabItems" IsChecked="True" Style="{StaticResource SidebarTabStyle}" AutomationProperties.Name="Items" Checked="OnTabChecked">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="&#xE71D;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="15" Margin="0,0,10,0" VerticalAlignment="Center" />
@@ -124,11 +190,20 @@
                             </RadioButton>
                         </StackPanel>
 
+                        <!-- Cross-page Search Results List (shown while typing in sidebar search) -->
+                        <ScrollViewer x:Name="SidebarSearchResultsScroll"
+                                      Grid.Row="2"
+                                      Visibility="Collapsed"
+                                      VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel x:Name="SidebarSearchResultsPanel" />
+                        </ScrollViewer>
+
                         <TextBlock x:Name="HotkeyHintText"
-                                   Grid.Row="2"
+                                   Grid.Row="3"
                                    Text="Ctrl+Alt+D"
                                    Style="{StaticResource GlassCaptionTextStyle}"
-                                   Margin="10,0,0,0" />
+                                   Margin="8,8,0,0" />
                     </Grid>
                 </Border>
 
@@ -139,18 +214,27 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
-                    <!-- Draggable Top Bar + Minimal Close Button -->
+                    <!-- Draggable Top Bar + Minimize & Close Window Controls -->
                     <Grid Grid.Row="0" Background="Transparent" MouseLeftButtonDown="OnTitleBarMouseDown" Margin="20,10,16,0">
-                        <Button Width="28"
-                                Height="28"
-                                HorizontalAlignment="Right"
-                                VerticalAlignment="Center"
-                                Style="{StaticResource GlassCircleButtonStyle}"
-                                AutomationProperties.Name="Close Settings"
-                                ToolTip="Close (Esc)"
-                                Click="OnCloseClick">
-                            <TextBlock Text="&#xE8BB;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="11" />
-                        </Button>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <Button Width="28"
+                                    Height="28"
+                                    Margin="0,0,8,0"
+                                    Style="{StaticResource GlassCircleButtonStyle}"
+                                    AutomationProperties.Name="Minimize Settings"
+                                    ToolTip="Minimize"
+                                    Click="OnMinimizeClick">
+                                <TextBlock Text="&#xE921;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="11" />
+                            </Button>
+                            <Button Width="28"
+                                    Height="28"
+                                    Style="{StaticResource GlassCircleButtonStyle}"
+                                    AutomationProperties.Name="Close Settings"
+                                    ToolTip="Close (Esc)"
+                                    Click="OnCloseClick">
+                                <TextBlock Text="&#xE8BB;" FontFamily="{StaticResource GlassIconFontFamily}" FontSize="11" />
+                            </Button>
+                        </StackPanel>
                     </Grid>
 
                     <!-- Lazy-loaded active page host -->
@@ -221,5 +305,12 @@
                 </Border>
             </Grid>
         </controls:GlassPanel>
+
+        <!-- Seamless frameless resize handles around the Liquid Glass shell -->
+        <Thumb HorizontalAlignment="Left" Width="6" Cursor="SizeWE" Style="{StaticResource InvisibleResizeThumb}" DragDelta="OnResizeLeftDelta" />
+        <Thumb HorizontalAlignment="Right" Width="6" Cursor="SizeWE" Style="{StaticResource InvisibleResizeThumb}" DragDelta="OnResizeRightDelta" />
+        <Thumb VerticalAlignment="Top" Height="6" Cursor="SizeNS" Style="{StaticResource InvisibleResizeThumb}" DragDelta="OnResizeTopDelta" />
+        <Thumb VerticalAlignment="Bottom" Height="6" Cursor="SizeNS" Style="{StaticResource InvisibleResizeThumb}" DragDelta="OnResizeBottomDelta" />
+        <Thumb HorizontalAlignment="Right" VerticalAlignment="Bottom" Width="14" Height="14" Cursor="SizeNWSE" Style="{StaticResource InvisibleResizeThumb}" DragDelta="OnResizeBottomRightDelta" />
     </Grid>
 </Window>

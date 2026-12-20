@@ -271,9 +271,15 @@ public partial class App : Application
             category => RefreshAllDocksFromSettings(category),
             showWelcomeBanner);
 
-        _settingsWindow.Closed += (_, _) => _settingsWindow = null;
+        _settingsWindow.Closed += (_, _) =>
+        {
+            _settingsWindow = null;
+            NotifyRunningAppsChanged();
+        };
+        _settingsWindow.StateChanged += (_, _) => NotifyRunningAppsChanged();
         _settingsWindow.Show();
         _settingsWindow.Activate();
+        NotifyRunningAppsChanged();
 
         var newHwnd = new WindowInteropHelper(_settingsWindow).Handle;
         if (newHwnd != IntPtr.Zero) RunningAppsService.FocusWindow(newHwnd);
@@ -282,6 +288,18 @@ public partial class App : Application
         {
             _settingsWindow.FocusAndEditItem(editItemId);
         }
+    }
+
+    public void NotifyRunningAppsChanged()
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            _primaryDock?.RefreshRunningApps();
+            foreach (var sec in _secondaryDocks)
+            {
+                sec.RefreshRunningApps();
+            }
+        }, DispatcherPriority.Background);
     }
 
     public void RestartApplication()

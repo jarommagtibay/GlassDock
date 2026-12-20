@@ -605,6 +605,12 @@ public partial class DockWindow : Window
         _runningAppsService.RefreshNow();
     }
 
+    public void RefreshRunningApps()
+    {
+        if (_isClosing) return;
+        _runningAppsService.RefreshNow(forceNotify: false);
+    }
+
     private void ApplyDockOrientation()
     {
         bool isVertical = _config.Behavior.Position is DockPosition.Left or DockPosition.Right;
